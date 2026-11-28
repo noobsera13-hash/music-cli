@@ -96,11 +96,7 @@ fn draw_zen_top_bar(frame: &mut Frame, app: &mut App, area: Rect) {
 }
 
 fn draw_cover_and_lyrics(frame: &mut Frame, app: &mut App, area: Rect) {
-    let lyric_h = if area.height >= 24 {
-        5
-    } else {
-        3
-    };
+    let lyric_h = if area.height >= 24 { 5 } else { 3 };
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
@@ -122,10 +118,10 @@ fn draw_towers_with_cover_and_lyrics(frame: &mut Frame, app: &mut App, area: Rec
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Min(6),          // Cover art centered above
-            Constraint::Length(1),       // Spacer
-            Constraint::Length(lyric_h), // Lyrics directly under cover
-            Constraint::Length(1),       // Spacer
+            Constraint::Min(6),           // Cover art centered above
+            Constraint::Length(1),        // Spacer
+            Constraint::Length(lyric_h),  // Lyrics directly under cover
+            Constraint::Length(1),        // Spacer
             Constraint::Length(towers_h), // Jumping EQ towers across full width
         ])
         .split(area);
@@ -166,7 +162,12 @@ fn draw_side_lyrics(frame: &mut Frame, app: &mut App, area: Rect) {
     render_cover_into(frame, app, cols[1]);
 
     let vlines: Vec<Line> = (0..cols[2].height)
-        .map(|_| Line::from(Span::styled(" │ ", Style::default().fg(Color::Rgb(42, 46, 56)))))
+        .map(|_| {
+            Line::from(Span::styled(
+                " │ ",
+                Style::default().fg(Color::Rgb(42, 46, 56)),
+            ))
+        })
         .collect();
     frame.render_widget(Paragraph::new(vlines), cols[2]);
 
@@ -244,7 +245,8 @@ fn build_active_word_line(
         .max(start_ms + 400);
     // Cap overly long instrumental gaps so words don't stall at the start of a line
     let effective_dur = (end_ms - start_ms).min(7500).max(400);
-    let progress = ((pos_ms.saturating_sub(start_ms)) as f64 / effective_dur as f64).clamp(0.0, 0.9999);
+    let progress =
+        ((pos_ms.saturating_sub(start_ms)) as f64 / effective_dur as f64).clamp(0.0, 0.9999);
 
     // Weight each word by its character count (+1 pause weight) for natural pacing
     let weights: Vec<f64> = words
@@ -323,7 +325,10 @@ fn draw_karaoke_block(frame: &mut Frame, app: &App, area: Rect, max_lines: usize
                     ));
                 } else {
                     let st = if offset.abs() == 1 { dim_near } else { dim_far };
-                    rendered.push(Line::from(Span::styled(lines[idx as usize].text.clone(), st)));
+                    rendered.push(Line::from(Span::styled(
+                        lines[idx as usize].text.clone(),
+                        st,
+                    )));
                 }
             }
             rendered
@@ -355,7 +360,11 @@ fn draw_side_focused_lyrics(frame: &mut Frame, app: &App, area: Rect) {
     let far = Style::default().fg(Color::Rgb(70, 76, 90));
 
     let out_lines: Vec<Line<'static>> = match &app.lyrics {
-        LyricsState::Idle => vec![Line::from(""), Line::from(""), Line::from(Span::styled("выбери трек", far))],
+        LyricsState::Idle => vec![
+            Line::from(""),
+            Line::from(""),
+            Line::from(Span::styled("выбери трек", far)),
+        ],
         LyricsState::Loading { .. } => vec![
             Line::from(""),
             Line::from(""),
@@ -413,7 +422,9 @@ fn draw_side_focused_lyrics(frame: &mut Frame, app: &App, area: Rect) {
                 .map(|s| {
                     Line::from(Span::styled(
                         s.clone(),
-                        Style::default().fg(Color::White).add_modifier(Modifier::BOLD),
+                        Style::default()
+                            .fg(Color::White)
+                            .add_modifier(Modifier::BOLD),
                     ))
                 })
                 .unwrap_or_else(|| Line::from(""));
@@ -462,8 +473,11 @@ fn draw_zen_transport(frame: &mut Frame, app: &mut App, area: Rect) {
     app.hitboxes.progress_bar = cols[1];
 
     frame.render_widget(
-        Paragraph::new(track_label)
-            .style(Style::default().fg(Color::White).add_modifier(Modifier::BOLD)),
+        Paragraph::new(track_label).style(
+            Style::default()
+                .fg(Color::White)
+                .add_modifier(Modifier::BOLD),
+        ),
         cols[0],
     );
 

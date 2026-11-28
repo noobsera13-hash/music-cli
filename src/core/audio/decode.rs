@@ -5,7 +5,8 @@ use crate::core::types::{Playable, SourceCapabilities, SourceFormatInfo, TrackId
 use audioadapter_buffers::direct::SequentialSliceOfVecs;
 use crossbeam_channel::Sender;
 use rubato::{
-    Async, FixedAsync, Resampler, SincInterpolationParameters, SincInterpolationType, WindowFunction,
+    Async, FixedAsync, Resampler, SincInterpolationParameters, SincInterpolationType,
+    WindowFunction,
 };
 use std::collections::VecDeque;
 use std::fs::File;
@@ -72,49 +73,53 @@ impl TrackDecoder {
         icy_title_tx: Option<Sender<String>>,
     ) -> Result<Self, String> {
         let mut hint = Hint::new();
-        let (media_src, seekable, is_live, codec_fallback): (Box<dyn MediaSource>, bool, bool, String) =
-            match &playable.source {
-                TrackSource::Local(p) => {
-                    let file = File::open(p).map_err(|e| format!("{}: {e}", p.display()))?;
-                    let ext = p
-                        .extension()
-                        .and_then(|e| e.to_str())
-                        .unwrap_or("AUDIO")
-                        .to_string();
-                    if !ext.is_empty() {
-                        hint.with_extension(&ext);
-                    }
-                    (Box::new(file), true, false, ext.to_ascii_uppercase())
+        let (media_src, seekable, is_live, codec_fallback): (
+            Box<dyn MediaSource>,
+            bool,
+            bool,
+            String,
+        ) = match &playable.source {
+            TrackSource::Local(p) => {
+                let file = File::open(p).map_err(|e| format!("{}: {e}", p.display()))?;
+                let ext = p
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or("AUDIO")
+                    .to_string();
+                if !ext.is_empty() {
+                    hint.with_extension(&ext);
                 }
-                TrackSource::HttpVod {
-                    url, ext, headers, ..
-                } => {
-                    let src = RangeMediaSource::open(url.clone(), headers.clone())?;
-                    let sk = src.is_seekable();
-                    if !ext.is_empty() {
-                        hint.with_extension(ext);
-                    }
-                    (Box::new(src), sk, false, ext.to_ascii_uppercase())
+                (Box::new(file), true, false, ext.to_ascii_uppercase())
+            }
+            TrackSource::HttpVod {
+                url, ext, headers, ..
+            } => {
+                let src = RangeMediaSource::open(url.clone(), headers.clone())?;
+                let sk = src.is_seekable();
+                if !ext.is_empty() {
+                    hint.with_extension(ext);
                 }
-                TrackSource::LiveStream { url, .. } => {
-                    let src = LiveIcySource::open(url.clone(), icy_title_tx)?;
-                    let label = if let Some(ref mime) = src.mime_hint {
-                        hint.mime_type(mime);
-                        if mime.contains("aac") {
-                            "AAC"
-                        } else if mime.contains("ogg") {
-                            "OGG"
-                        } else if mime.contains("flac") {
-                            "FLAC"
-                        } else {
-                            "MP3"
-                        }
+                (Box::new(src), sk, false, ext.to_ascii_uppercase())
+            }
+            TrackSource::LiveStream { url, .. } => {
+                let src = LiveIcySource::open(url.clone(), icy_title_tx)?;
+                let label = if let Some(ref mime) = src.mime_hint {
+                    hint.mime_type(mime);
+                    if mime.contains("aac") {
+                        "AAC"
+                    } else if mime.contains("ogg") {
+                        "OGG"
+                    } else if mime.contains("flac") {
+                        "FLAC"
                     } else {
-                        "RADIO"
-                    };
-                    (Box::new(src), false, true, label.to_string())
-                }
-            };
+                        "MP3"
+                    }
+                } else {
+                    "RADIO"
+                };
+                (Box::new(src), false, true, label.to_string())
+            }
+        };
 
         let mss = MediaSourceStream::new(media_src, Default::default());
 
@@ -146,7 +151,11 @@ impl TrackDecoder {
             .clone();
 
         let src_rate = params.sample_rate.unwrap_or(44_100);
-        let src_channels = params.channels.as_ref().map(|c| c.count() as u16).unwrap_or(2);
+        let src_channels = params
+            .channels
+            .as_ref()
+            .map(|c| c.count() as u16)
+            .unwrap_or(2);
         let bit_depth = params.bits_per_sample.map(|b| b as u8);
 
         let duration_ms = if is_live {
@@ -165,33 +174,28 @@ impl TrackDecoder {
 
         let out_ch = (out_channels as usize).clamp(1, MAX_CHANNELS);
 
-        let (resampler, resampler_in_chunk, resampler_in_buf, resampler_out_buf) =
-            if src_rate != out_rate {
-                let chunk = 512usize;
-                let sinc_params = SincInterpolationParameters {
-                    sinc_len: 128,
-                    f_cutoff: 0.925,
-                    interpolation: SincInterpolationType::Cubic,
-                    oversampling_factor: 128,
-                    window: WindowFunction::BlackmanHarris2,
-                };
-                let ratio = out_rate as f64 / src_rate as f64;
-                let r = Async::<f32>::new_sinc(
-                    ratio,
-                    1.0,
-                    &sinc_params,
-                    chunk,
-                    out_ch,
-                    FixedAsync::Input,
-                )
-                .map_err(|e| format!("Ошибка создания ресемплера: {e}"))?;
-                let in_b = vec![vec![0.0f32; chunk]; out_ch];
-                let out_frames_max = r.output_frames_max();
-                let out_b = vec![vec![0.0f32; out_frames_max]; out_ch];
-                (Some(r), chunk, in_b, out_b)
-            } else {
-                (None, 0, Vec::new(), Vec::new())
+        let (resampler, resampler_in_chunk, resampler_in_buf, resampler_out_buf) = if src_rate
+            != out_rate
+        {
+            let chunk = 512usize;
+            let sinc_params = SincInterpolationParameters {
+                sinc_len: 128,
+                f_cutoff: 0.925,
+                interpolation: SincInterpolationType::Cubic,
+                oversampling_factor: 128,
+                window: WindowFunction::BlackmanHarris2,
             };
+            let ratio = out_rate as f64 / src_rate as f64;
+            let r =
+                Async::<f32>::new_sinc(ratio, 1.0, &sinc_params, chunk, out_ch, FixedAsync::Input)
+                    .map_err(|e| format!("Ошибка создания ресемплера: {e}"))?;
+            let in_b = vec![vec![0.0f32; chunk]; out_ch];
+            let out_frames_max = r.output_frames_max();
+            let out_b = vec![vec![0.0f32; out_frames_max]; out_ch];
+            (Some(r), chunk, in_b, out_b)
+        } else {
+            (None, 0, Vec::new(), Vec::new())
+        };
 
         Ok(Self {
             track_id: playable.track_id,
@@ -243,7 +247,8 @@ impl TrackDecoder {
         };
         let secs = (clamped_ms / 1000) as i64;
         let nanos = ((clamped_ms % 1000) * 1_000_000) as u32;
-        let target_time = Time::try_new(secs, nanos).ok_or_else(|| "Некорректная позиция перемотки".to_string())?;
+        let target_time = Time::try_new(secs, nanos)
+            .ok_or_else(|| "Некорректная позиция перемотки".to_string())?;
         let _seeked = self
             .format
             .seek(
@@ -504,10 +509,16 @@ mod tests {
                         match dec.next_block(1) {
                             DecodeStep::Block(b) => frames += b.valid_frames,
                             DecodeStep::Eof => break,
-                            DecodeStep::Error(e) => panic!("Decode error on {}: {e}", path.display()),
+                            DecodeStep::Error(e) => {
+                                panic!("Decode error on {}: {e}", path.display())
+                            }
                         }
                     }
-                    assert!(frames > 0, "Expected decoded PCM frames for {}", path.display());
+                    assert!(
+                        frames > 0,
+                        "Expected decoded PCM frames for {}",
+                        path.display()
+                    );
                     let actual = dec.seek_ms(10_000).expect("seek_ms should succeed");
                     assert!(actual <= meta.duration_ms.unwrap_or(u64::MAX));
                     match dec.next_block(2) {

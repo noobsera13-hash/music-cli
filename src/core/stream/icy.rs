@@ -118,7 +118,8 @@ impl LiveIcySource {
 
                     if !audio_out.is_empty() {
                         let mut guard = shared_bg.buf.lock().unwrap();
-                        while guard.len() > MAX_LIVE_BUF && !shared_bg.cancel.load(Ordering::Relaxed)
+                        while guard.len() > MAX_LIVE_BUF
+                            && !shared_bg.cancel.load(Ordering::Relaxed)
                         {
                             let (g, _) = shared_bg
                                 .cv

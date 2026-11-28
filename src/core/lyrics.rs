@@ -276,7 +276,8 @@ fn fetch_lrclib(agent: &ureq::Agent, req: &LyricsRequest) -> Option<LyricsState>
     let mut search_url = Url::parse("https://lrclib.net/api/search").ok()?;
     {
         let mut q = search_url.query_pairs_mut();
-        let query = if req.artist == "Неизвестный артист" || req.artist.trim().is_empty() {
+        let query = if req.artist == "Неизвестный артист" || req.artist.trim().is_empty()
+        {
             req.title.trim().to_string()
         } else {
             format!("{} {}", req.artist.trim(), req.title.trim())
@@ -296,8 +297,14 @@ fn fetch_lrclib(agent: &ureq::Agent, req: &LyricsRequest) -> Option<LyricsState>
             _ => true,
         })
         .max_by_key(|it| {
-            let has_synced = it.synced_lyrics.as_ref().is_some_and(|s| !s.trim().is_empty()) as u8;
-            let has_plain = it.plain_lyrics.as_ref().is_some_and(|s| !s.trim().is_empty()) as u8;
+            let has_synced = it
+                .synced_lyrics
+                .as_ref()
+                .is_some_and(|s| !s.trim().is_empty()) as u8;
+            let has_plain = it
+                .plain_lyrics
+                .as_ref()
+                .is_some_and(|s| !s.trim().is_empty()) as u8;
             has_synced * 2 + has_plain
         });
 
@@ -389,7 +396,10 @@ pub fn parse_lrc(raw: &str) -> Vec<LyricLine> {
 fn parse_timestamp(tag: &str) -> Option<u64> {
     let (min_str, sec_part) = tag.split_once(':')?;
     let mins: u64 = min_str.trim().parse().ok()?;
-    let (sec_str, frac_str) = match sec_part.split_once('.').or_else(|| sec_part.split_once(':')) {
+    let (sec_str, frac_str) = match sec_part
+        .split_once('.')
+        .or_else(|| sec_part.split_once(':'))
+    {
         Some((s, f)) => (s, Some(f)),
         None => (sec_part, None),
     };

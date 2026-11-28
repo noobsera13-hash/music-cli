@@ -43,7 +43,9 @@ pub fn is_supported_audio(path: &Path) -> bool {
 
 pub fn stable_track_id(path: &Path) -> TrackId {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    path.to_string_lossy().to_ascii_lowercase().hash(&mut hasher);
+    path.to_string_lossy()
+        .to_ascii_lowercase()
+        .hash(&mut hasher);
     hasher.finish()
 }
 
@@ -85,11 +87,7 @@ fn save_cache(tracks: &[TrackMeta]) {
     }
 }
 
-pub fn spawn_library_scan(
-    roots: Vec<PathBuf>,
-    tx: Sender<LibraryEvent>,
-    cancel: Arc<AtomicBool>,
-) {
+pub fn spawn_library_scan(roots: Vec<PathBuf>, tx: Sender<LibraryEvent>, cancel: Arc<AtomicBool>) {
     std::thread::Builder::new()
         .name("library-scanner".into())
         .spawn(move || {
@@ -170,7 +168,8 @@ pub fn spawn_library_scan(
                             batch.push(meta);
                             scanned += 1;
                             if batch.len() >= 48 {
-                                let _ = tx.send(LibraryEvent::BatchAdded(std::mem::take(&mut batch)));
+                                let _ =
+                                    tx.send(LibraryEvent::BatchAdded(std::mem::take(&mut batch)));
                                 let _ = tx.send(LibraryEvent::ScanProgress { scanned });
                             }
                         } else {
@@ -349,15 +348,31 @@ pub fn sort_tracks(tracks: &mut [TrackMeta], field: SortField, dir: SortDir) {
                 .to_lowercase()
                 .cmp(&b.artist.to_lowercase())
                 .then_with(|| a.album.to_lowercase().cmp(&b.album.to_lowercase()))
-                .then_with(|| a.disc_number.unwrap_or(u32::MAX).cmp(&b.disc_number.unwrap_or(u32::MAX)))
-                .then_with(|| a.track_number.unwrap_or(u32::MAX).cmp(&b.track_number.unwrap_or(u32::MAX)))
+                .then_with(|| {
+                    a.disc_number
+                        .unwrap_or(u32::MAX)
+                        .cmp(&b.disc_number.unwrap_or(u32::MAX))
+                })
+                .then_with(|| {
+                    a.track_number
+                        .unwrap_or(u32::MAX)
+                        .cmp(&b.track_number.unwrap_or(u32::MAX))
+                })
                 .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase())),
             SortField::Album => a
                 .album
                 .to_lowercase()
                 .cmp(&b.album.to_lowercase())
-                .then_with(|| a.disc_number.unwrap_or(u32::MAX).cmp(&b.disc_number.unwrap_or(u32::MAX)))
-                .then_with(|| a.track_number.unwrap_or(u32::MAX).cmp(&b.track_number.unwrap_or(u32::MAX)))
+                .then_with(|| {
+                    a.disc_number
+                        .unwrap_or(u32::MAX)
+                        .cmp(&b.disc_number.unwrap_or(u32::MAX))
+                })
+                .then_with(|| {
+                    a.track_number
+                        .unwrap_or(u32::MAX)
+                        .cmp(&b.track_number.unwrap_or(u32::MAX))
+                })
                 .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase())),
             SortField::DateAdded => a
                 .mtime_secs

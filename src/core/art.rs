@@ -22,57 +22,201 @@ struct ShapeGlyph {
 
 const SHAPE_GLYPHS: &[ShapeGlyph] = &[
     // Dots & sparse accents
-    ShapeGlyph { ch: '.', w: [0.00, 0.00, 0.00, 0.00, 0.18, 0.18] },
-    ShapeGlyph { ch: ',', w: [0.00, 0.00, 0.00, 0.00, 0.12, 0.30] },
-    ShapeGlyph { ch: '`', w: [0.28, 0.04, 0.00, 0.00, 0.00, 0.00] },
-    ShapeGlyph { ch: '\'', w: [0.16, 0.24, 0.00, 0.00, 0.00, 0.00] },
-    ShapeGlyph { ch: '"', w: [0.34, 0.34, 0.00, 0.00, 0.00, 0.00] },
-    ShapeGlyph { ch: '^', w: [0.36, 0.36, 0.10, 0.10, 0.00, 0.00] },
-    ShapeGlyph { ch: '_', w: [0.00, 0.00, 0.00, 0.00, 0.48, 0.48] },
-    ShapeGlyph { ch: '-', w: [0.00, 0.00, 0.34, 0.34, 0.00, 0.00] },
-    ShapeGlyph { ch: '~', w: [0.08, 0.08, 0.36, 0.36, 0.04, 0.04] },
-    ShapeGlyph { ch: ':', w: [0.06, 0.06, 0.28, 0.28, 0.22, 0.22] },
-    ShapeGlyph { ch: ';', w: [0.04, 0.04, 0.26, 0.26, 0.24, 0.36] },
-    ShapeGlyph { ch: '=', w: [0.06, 0.06, 0.52, 0.52, 0.14, 0.14] },
+    ShapeGlyph {
+        ch: '.',
+        w: [0.00, 0.00, 0.00, 0.00, 0.18, 0.18],
+    },
+    ShapeGlyph {
+        ch: ',',
+        w: [0.00, 0.00, 0.00, 0.00, 0.12, 0.30],
+    },
+    ShapeGlyph {
+        ch: '`',
+        w: [0.28, 0.04, 0.00, 0.00, 0.00, 0.00],
+    },
+    ShapeGlyph {
+        ch: '\'',
+        w: [0.16, 0.24, 0.00, 0.00, 0.00, 0.00],
+    },
+    ShapeGlyph {
+        ch: '"',
+        w: [0.34, 0.34, 0.00, 0.00, 0.00, 0.00],
+    },
+    ShapeGlyph {
+        ch: '^',
+        w: [0.36, 0.36, 0.10, 0.10, 0.00, 0.00],
+    },
+    ShapeGlyph {
+        ch: '_',
+        w: [0.00, 0.00, 0.00, 0.00, 0.48, 0.48],
+    },
+    ShapeGlyph {
+        ch: '-',
+        w: [0.00, 0.00, 0.34, 0.34, 0.00, 0.00],
+    },
+    ShapeGlyph {
+        ch: '~',
+        w: [0.08, 0.08, 0.36, 0.36, 0.04, 0.04],
+    },
+    ShapeGlyph {
+        ch: ':',
+        w: [0.06, 0.06, 0.28, 0.28, 0.22, 0.22],
+    },
+    ShapeGlyph {
+        ch: ';',
+        w: [0.04, 0.04, 0.26, 0.26, 0.24, 0.36],
+    },
+    ShapeGlyph {
+        ch: '=',
+        w: [0.06, 0.06, 0.52, 0.52, 0.14, 0.14],
+    },
     // Diagonals & verticals
-    ShapeGlyph { ch: '/', w: [0.05, 0.58, 0.28, 0.34, 0.58, 0.05] },
-    ShapeGlyph { ch: '\\', w: [0.58, 0.05, 0.34, 0.28, 0.05, 0.58] },
-    ShapeGlyph { ch: '|', w: [0.28, 0.28, 0.42, 0.42, 0.28, 0.28] },
-    ShapeGlyph { ch: '!', w: [0.34, 0.34, 0.36, 0.36, 0.24, 0.24] },
-    ShapeGlyph { ch: '(', w: [0.12, 0.42, 0.46, 0.10, 0.12, 0.42] },
-    ShapeGlyph { ch: ')', w: [0.42, 0.12, 0.10, 0.46, 0.42, 0.12] },
-    ShapeGlyph { ch: '[', w: [0.58, 0.22, 0.56, 0.06, 0.58, 0.22] },
-    ShapeGlyph { ch: ']', w: [0.22, 0.58, 0.06, 0.56, 0.22, 0.58] },
-    ShapeGlyph { ch: '<', w: [0.08, 0.46, 0.52, 0.12, 0.08, 0.46] },
-    ShapeGlyph { ch: '>', w: [0.46, 0.08, 0.12, 0.52, 0.46, 0.08] },
+    ShapeGlyph {
+        ch: '/',
+        w: [0.05, 0.58, 0.28, 0.34, 0.58, 0.05],
+    },
+    ShapeGlyph {
+        ch: '\\',
+        w: [0.58, 0.05, 0.34, 0.28, 0.05, 0.58],
+    },
+    ShapeGlyph {
+        ch: '|',
+        w: [0.28, 0.28, 0.42, 0.42, 0.28, 0.28],
+    },
+    ShapeGlyph {
+        ch: '!',
+        w: [0.34, 0.34, 0.36, 0.36, 0.24, 0.24],
+    },
+    ShapeGlyph {
+        ch: '(',
+        w: [0.12, 0.42, 0.46, 0.10, 0.12, 0.42],
+    },
+    ShapeGlyph {
+        ch: ')',
+        w: [0.42, 0.12, 0.10, 0.46, 0.42, 0.12],
+    },
+    ShapeGlyph {
+        ch: '[',
+        w: [0.58, 0.22, 0.56, 0.06, 0.58, 0.22],
+    },
+    ShapeGlyph {
+        ch: ']',
+        w: [0.22, 0.58, 0.06, 0.56, 0.22, 0.58],
+    },
+    ShapeGlyph {
+        ch: '<',
+        w: [0.08, 0.46, 0.52, 0.12, 0.08, 0.46],
+    },
+    ShapeGlyph {
+        ch: '>',
+        w: [0.46, 0.08, 0.12, 0.52, 0.46, 0.08],
+    },
     // Asymmetric shapes (corners, halves, curves)
-    ShapeGlyph { ch: 'r', w: [0.06, 0.08, 0.58, 0.42, 0.48, 0.06] },
-    ShapeGlyph { ch: '7', w: [0.64, 0.68, 0.14, 0.52, 0.36, 0.14] },
-    ShapeGlyph { ch: 'L', w: [0.56, 0.04, 0.56, 0.06, 0.68, 0.58] },
-    ShapeGlyph { ch: 'J', w: [0.06, 0.56, 0.08, 0.56, 0.54, 0.64] },
-    ShapeGlyph { ch: 'T', w: [0.68, 0.68, 0.32, 0.32, 0.28, 0.28] },
-    ShapeGlyph { ch: 'Y', w: [0.62, 0.62, 0.44, 0.44, 0.26, 0.26] },
-    ShapeGlyph { ch: 'v', w: [0.06, 0.06, 0.54, 0.54, 0.38, 0.38] },
-    ShapeGlyph { ch: 'n', w: [0.06, 0.06, 0.62, 0.62, 0.52, 0.52] },
-    ShapeGlyph { ch: 'u', w: [0.04, 0.04, 0.52, 0.52, 0.64, 0.64] },
-    ShapeGlyph { ch: 'c', w: [0.06, 0.06, 0.62, 0.34, 0.58, 0.38] },
-    ShapeGlyph { ch: 'o', w: [0.08, 0.08, 0.62, 0.62, 0.60, 0.60] },
-    ShapeGlyph { ch: 'd', w: [0.08, 0.62, 0.58, 0.68, 0.62, 0.68] },
-    ShapeGlyph { ch: 'b', w: [0.62, 0.08, 0.68, 0.58, 0.68, 0.62] },
-    ShapeGlyph { ch: 'p', w: [0.10, 0.08, 0.68, 0.58, 0.66, 0.24] },
-    ShapeGlyph { ch: 'q', w: [0.08, 0.10, 0.58, 0.68, 0.24, 0.66] },
-    ShapeGlyph { ch: 'P', w: [0.76, 0.64, 0.74, 0.54, 0.58, 0.08] },
-    ShapeGlyph { ch: 'F', w: [0.76, 0.68, 0.72, 0.48, 0.56, 0.06] },
-    ShapeGlyph { ch: '+', w: [0.16, 0.16, 0.62, 0.62, 0.20, 0.20] },
-    ShapeGlyph { ch: '*', w: [0.56, 0.56, 0.58, 0.58, 0.14, 0.14] },
+    ShapeGlyph {
+        ch: 'r',
+        w: [0.06, 0.08, 0.58, 0.42, 0.48, 0.06],
+    },
+    ShapeGlyph {
+        ch: '7',
+        w: [0.64, 0.68, 0.14, 0.52, 0.36, 0.14],
+    },
+    ShapeGlyph {
+        ch: 'L',
+        w: [0.56, 0.04, 0.56, 0.06, 0.68, 0.58],
+    },
+    ShapeGlyph {
+        ch: 'J',
+        w: [0.06, 0.56, 0.08, 0.56, 0.54, 0.64],
+    },
+    ShapeGlyph {
+        ch: 'T',
+        w: [0.68, 0.68, 0.32, 0.32, 0.28, 0.28],
+    },
+    ShapeGlyph {
+        ch: 'Y',
+        w: [0.62, 0.62, 0.44, 0.44, 0.26, 0.26],
+    },
+    ShapeGlyph {
+        ch: 'v',
+        w: [0.06, 0.06, 0.54, 0.54, 0.38, 0.38],
+    },
+    ShapeGlyph {
+        ch: 'n',
+        w: [0.06, 0.06, 0.62, 0.62, 0.52, 0.52],
+    },
+    ShapeGlyph {
+        ch: 'u',
+        w: [0.04, 0.04, 0.52, 0.52, 0.64, 0.64],
+    },
+    ShapeGlyph {
+        ch: 'c',
+        w: [0.06, 0.06, 0.62, 0.34, 0.58, 0.38],
+    },
+    ShapeGlyph {
+        ch: 'o',
+        w: [0.08, 0.08, 0.62, 0.62, 0.60, 0.60],
+    },
+    ShapeGlyph {
+        ch: 'd',
+        w: [0.08, 0.62, 0.58, 0.68, 0.62, 0.68],
+    },
+    ShapeGlyph {
+        ch: 'b',
+        w: [0.62, 0.08, 0.68, 0.58, 0.68, 0.62],
+    },
+    ShapeGlyph {
+        ch: 'p',
+        w: [0.10, 0.08, 0.68, 0.58, 0.66, 0.24],
+    },
+    ShapeGlyph {
+        ch: 'q',
+        w: [0.08, 0.10, 0.58, 0.68, 0.24, 0.66],
+    },
+    ShapeGlyph {
+        ch: 'P',
+        w: [0.76, 0.64, 0.74, 0.54, 0.58, 0.08],
+    },
+    ShapeGlyph {
+        ch: 'F',
+        w: [0.76, 0.68, 0.72, 0.48, 0.56, 0.06],
+    },
+    ShapeGlyph {
+        ch: '+',
+        w: [0.16, 0.16, 0.62, 0.62, 0.20, 0.20],
+    },
+    ShapeGlyph {
+        ch: '*',
+        w: [0.56, 0.56, 0.58, 0.58, 0.14, 0.14],
+    },
     // High-density solids
-    ShapeGlyph { ch: 'X', w: [0.68, 0.68, 0.66, 0.66, 0.68, 0.68] },
-    ShapeGlyph { ch: 'H', w: [0.70, 0.70, 0.80, 0.80, 0.70, 0.70] },
-    ShapeGlyph { ch: '%', w: [0.78, 0.42, 0.56, 0.56, 0.42, 0.78] },
-    ShapeGlyph { ch: '#', w: [0.80, 0.80, 0.88, 0.88, 0.80, 0.80] },
-    ShapeGlyph { ch: 'M', w: [0.88, 0.88, 0.86, 0.86, 0.74, 0.74] },
-    ShapeGlyph { ch: 'W', w: [0.74, 0.74, 0.86, 0.86, 0.88, 0.88] },
-    ShapeGlyph { ch: '@', w: [0.92, 0.92, 0.98, 0.98, 0.92, 0.92] },
+    ShapeGlyph {
+        ch: 'X',
+        w: [0.68, 0.68, 0.66, 0.66, 0.68, 0.68],
+    },
+    ShapeGlyph {
+        ch: 'H',
+        w: [0.70, 0.70, 0.80, 0.80, 0.70, 0.70],
+    },
+    ShapeGlyph {
+        ch: '%',
+        w: [0.78, 0.42, 0.56, 0.56, 0.42, 0.78],
+    },
+    ShapeGlyph {
+        ch: '#',
+        w: [0.80, 0.80, 0.88, 0.88, 0.80, 0.80],
+    },
+    ShapeGlyph {
+        ch: 'M',
+        w: [0.88, 0.88, 0.86, 0.86, 0.74, 0.74],
+    },
+    ShapeGlyph {
+        ch: 'W',
+        w: [0.74, 0.74, 0.86, 0.86, 0.88, 0.88],
+    },
+    ShapeGlyph {
+        ch: '@',
+        w: [0.92, 0.92, 0.98, 0.98, 0.92, 0.92],
+    },
 ];
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -289,7 +433,10 @@ fn load_cover_for_source(track_id: TrackId, source: &TrackSource) -> CoverTextur
                 return CoverTexture::from_image(track_id, &img);
             }
         }
-        TrackSource::HttpVod { cover_url: None, .. } | TrackSource::LiveStream { .. } => {}
+        TrackSource::HttpVod {
+            cover_url: None, ..
+        }
+        | TrackSource::LiveStream { .. } => {}
     }
     CoverTexture::procedural(track_id)
 }
@@ -303,7 +450,11 @@ fn load_http_picture(url: &str) -> Option<DynamicImage> {
     let mut resp = agent.get(url).call().ok()?;
     let mut bytes = Vec::new();
     use std::io::Read;
-    resp.body_mut().as_reader().take(4 * 1024 * 1024).read_to_end(&mut bytes).ok()?;
+    resp.body_mut()
+        .as_reader()
+        .take(4 * 1024 * 1024)
+        .read_to_end(&mut bytes)
+        .ok()?;
     image::load_from_memory(&bytes).ok()
 }
 
@@ -555,8 +706,7 @@ impl CoverRenderer {
                     continue;
                 }
                 let scatter_ang = ((h >> 8) & 0xFFFF) as f32 / 65535.0 * TAU;
-                let scatter_rad =
-                    (0.28 + ((h >> 24) & 0xFF) as f32 / 255.0 * 0.85) * (1.0 - eased);
+                let scatter_rad = (0.28 + ((h >> 24) & 0xFF) as f32 / 255.0 * 0.85) * (1.0 - eased);
                 let dc = (col as f32 + scatter_ang.cos() * scatter_rad * (width as f32 * 0.22))
                     .round() as isize;
                 let dr = (row as f32 + scatter_ang.sin() * scatter_rad * (height as f32 * 0.22))

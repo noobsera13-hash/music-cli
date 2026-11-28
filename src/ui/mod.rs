@@ -46,7 +46,12 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         player_pane::draw(frame, app, cols[1]);
 
         let vlines: Vec<Line> = (0..cols[2].height)
-            .map(|_| Line::from(Span::styled(" │ ", Style::default().fg(Color::Rgb(42, 46, 56)))))
+            .map(|_| {
+                Line::from(Span::styled(
+                    " │ ",
+                    Style::default().fg(Color::Rgb(42, 46, 56)),
+                ))
+            })
             .collect();
         frame.render_widget(Paragraph::new(vlines), cols[2]);
 
@@ -74,7 +79,12 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
 fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
     let text = if let Some((ref msg, _)) = app.status_msg {
         Line::from(vec![
-            Span::styled("  ! ", Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                "  ! ",
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+            ),
             Span::styled(msg.as_str(), Style::default().fg(Color::Yellow)),
         ])
     } else {
@@ -133,7 +143,9 @@ fn draw_help_overlay(frame: &mut Frame, area: Rect) {
     frame.render_widget(Clear, popup);
     let rule = "─".repeat(popup.width as usize);
     let dim = Style::default().fg(Color::Rgb(110, 118, 132));
-    let key = Style::default().fg(Color::White).add_modifier(Modifier::BOLD);
+    let key = Style::default()
+        .fg(Color::White)
+        .add_modifier(Modifier::BOLD);
 
     let lines = vec![
         Line::from(Span::styled(&rule, dim)),
@@ -172,7 +184,9 @@ fn draw_settings_overlay(frame: &mut Frame, app: &App, area: Rect) {
     frame.render_widget(Clear, popup);
     let rule = "─".repeat(popup.width as usize);
     let dim = Style::default().fg(Color::Rgb(110, 118, 132));
-    let key = Style::default().fg(Color::White).add_modifier(Modifier::BOLD);
+    let key = Style::default()
+        .fg(Color::White)
+        .add_modifier(Modifier::BOLD);
 
     #[cfg(windows)]
     let mode_txt = match app.config.output_mode {
@@ -211,7 +225,12 @@ fn draw_settings_overlay(frame: &mut Frame, app: &App, area: Rect) {
         ]),
         Line::from(vec![
             Span::styled("  режим вывода [m]: ", dim),
-            Span::styled(mode_txt, Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                mode_txt,
+                Style::default()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD),
+            ),
         ]),
         Line::from(Span::styled(format!("  {yt_txt}"), dim)),
         Line::from(Span::styled(format!("  {cookies_txt}"), dim)),
@@ -226,7 +245,13 @@ fn draw_settings_overlay(frame: &mut Frame, app: &App, area: Rect) {
             .output_format
             .as_ref()
             .is_some_and(|f| f.device_name == *dev);
-        let mark = if is_cur { "▶ " } else if is_sel { "> " } else { "  " };
+        let mark = if is_cur {
+            "▶ "
+        } else if is_sel {
+            "> "
+        } else {
+            "  "
+        };
         let st = if is_sel {
             Style::default()
                 .bg(Color::Rgb(28, 34, 46))
@@ -257,7 +282,9 @@ fn draw_folder_picker(frame: &mut Frame, app: &App, area: Rect) {
     frame.render_widget(Clear, popup);
     let rule = "─".repeat(popup.width as usize);
     let dim = Style::default().fg(Color::Rgb(110, 118, 132));
-    let key = Style::default().fg(Color::White).add_modifier(Modifier::BOLD);
+    let key = Style::default()
+        .fg(Color::White)
+        .add_modifier(Modifier::BOLD);
 
     let mut lines = vec![
         Line::from(Span::styled(&rule, dim)),
@@ -270,7 +297,12 @@ fn draw_folder_picker(frame: &mut Frame, app: &App, area: Rect) {
         )),
         Line::from(""),
         Line::from(vec![
-            Span::styled("  > ", Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                "  > ",
+                Style::default()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD),
+            ),
             Span::styled(&app.folder_input, Style::default().fg(Color::White)),
             Span::styled("▌", Style::default().fg(Color::Cyan)),
         ]),

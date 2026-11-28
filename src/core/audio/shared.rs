@@ -2,8 +2,8 @@ use crate::core::audio::PcmBlock;
 use crate::core::types::{OutputFormatInfo, OutputMode};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{Device, SampleFormat, Stream, StreamConfig};
-use ringbuf::{HeapCons, HeapProd};
 use ringbuf::traits::{Consumer, Producer};
+use ringbuf::{HeapCons, HeapProd};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
@@ -258,9 +258,7 @@ impl CallbackState {
                     self.shared
                         .current_track_id
                         .store(b.track_id, Ordering::Relaxed);
-                    self.shared
-                        .position_ms
-                        .store(b.start_ms, Ordering::Relaxed);
+                    self.shared.position_ms.store(b.start_ms, Ordering::Relaxed);
                     self.current_block = Some(b);
                     self.block_frame_idx = 0;
                     if self.was_starved {
@@ -347,8 +345,8 @@ impl CallbackState {
                     *s = 0;
                 }
             } else {
-                frame[0] = (((l + r) as f64 * 0.5) * scale)
-                    .clamp(i32::MIN as f64, i32::MAX as f64) as i32;
+                frame[0] =
+                    (((l + r) as f64 * 0.5) * scale).clamp(i32::MIN as f64, i32::MAX as f64) as i32;
             }
         }
     }

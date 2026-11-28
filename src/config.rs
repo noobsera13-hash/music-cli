@@ -7,7 +7,8 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-pub const DEFAULT_USER_MUSIC_DIR: &str = r"Z:\69сиськи67";
+#[cfg(any(windows, test))]
+pub static DEFAULT_USER_MUSIC_DIR: &str = r"Z:\69сиськи67";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]

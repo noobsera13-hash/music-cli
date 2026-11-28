@@ -113,8 +113,10 @@ impl AudioAnalyzer {
             self.buf_r[i] = Complex::new(self.ring_r[idx] * w, 0.0);
         }
 
-        self.fft.process_with_scratch(&mut self.buf_l, &mut self.scratch);
-        self.fft.process_with_scratch(&mut self.buf_r, &mut self.scratch);
+        self.fft
+            .process_with_scratch(&mut self.buf_l, &mut self.scratch);
+        self.fft
+            .process_with_scratch(&mut self.buf_r, &mut self.scratch);
 
         let norm = 2.0 / FFT_SIZE as f32;
         let attack = 1.0 - (-dt_secs / 0.025).exp();
@@ -215,7 +217,9 @@ fn compute_log_bands(sample_rate: f32, fft_size: usize) -> [(usize, usize); NUM_
         let t1 = (b + 1) as f32 / NUM_BANDS as f32;
         let f0 = (log_min + (log_max - log_min) * t0).exp();
         let f1 = (log_min + (log_max - log_min) * t1).exp();
-        let lo = ((f0 / bin_hz).floor() as usize).max(prev_hi).min(max_bin - 1);
+        let lo = ((f0 / bin_hz).floor() as usize)
+            .max(prev_hi)
+            .min(max_bin - 1);
         let hi = ((f1 / bin_hz).ceil() as usize).max(lo + 1).min(max_bin);
         ranges[b] = (lo, hi);
         prev_hi = lo.max(1);
@@ -242,7 +246,11 @@ mod tests {
             let _ = prod.try_push((s, s));
         }
         let f60 = analyzer.update(0.05, true).clone();
-        assert!(f60.bass > 0.35, "Expected strong 60 Hz bass, got {}", f60.bass);
+        assert!(
+            f60.bass > 0.35,
+            "Expected strong 60 Hz bass, got {}",
+            f60.bass
+        );
 
         // Feed 1 kHz sine wave -> mid band should peak higher than top band
         for i in 0..FFT_SIZE {

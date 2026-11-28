@@ -8,13 +8,11 @@ use crate::core::audio::shared::list_output_devices;
 use crate::core::fft::AudioAnalyzer;
 use crate::core::library::{LibraryEvent, sort_tracks, spawn_library_scan};
 use crate::core::lyrics::{LyricsLoaded, LyricsRequest, LyricsState, spawn_lyrics_worker};
-use crate::core::stream::youtube::{
-    StreamRequest, StreamResult, find_yt_dlp, spawn_stream_worker,
-};
+use crate::core::stream::youtube::{StreamRequest, StreamResult, find_yt_dlp, spawn_stream_worker};
 use crate::core::types::{
-    AudioCommand, AudioEvent, OutputMode, Playable, PlaybackSnapshot, RadioStation, RepeatMode,
-    RequestId, SortDir, SortField, SourceTab, TrackId, TrackMeta, TrackSource, TransportState,
-    ViewMode, YtTrackItem,
+    AudioCommand, AudioEvent, Playable, PlaybackSnapshot, RadioStation, RepeatMode, RequestId,
+    SortDir, SortField, SourceTab, TrackId, TrackMeta, TrackSource, TransportState, ViewMode,
+    YtTrackItem,
 };
 use crossbeam_channel::{Receiver, Sender, bounded};
 use rand::seq::SliceRandom;
@@ -252,7 +250,8 @@ impl App {
         self.snapshot = self.audio.snapshot();
         let is_playing = self.snapshot.state == TransportState::Playing;
         self.analyzer.update(dt_secs, is_playing);
-        self.cover.update(dt_secs, is_playing, self.config.cover_mode);
+        self.cover
+            .update(dt_secs, is_playing, self.config.cover_mode);
 
         // Request artwork whenever active track changes
         if let Some(tid) = self.snapshot.track_id
@@ -540,7 +539,8 @@ impl App {
             playlists.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
 
             for (name, path, count) in playlists {
-                self.local_rows.push(LocalRow::Playlist { name, path, count });
+                self.local_rows
+                    .push(LocalRow::Playlist { name, path, count });
             }
             for id in root_tracks {
                 self.visible_ids.push(id);
@@ -803,7 +803,10 @@ impl App {
     pub fn adjust_volume(&mut self, delta: f32) {
         let next = (self.config.volume + delta).clamp(0.0, 1.0);
         self.config.volume = (next * 100.0).round() / 100.0;
-        let _ = self.audio.cmd_tx.send(AudioCommand::SetVolume(self.config.volume));
+        let _ = self
+            .audio
+            .cmd_tx
+            .send(AudioCommand::SetVolume(self.config.volume));
         save_config(&self.config);
     }
 
@@ -872,7 +875,8 @@ impl App {
     pub fn scroll_lyrics(&mut self, delta: isize) {
         if let LyricsState::Plain { lines, .. } = &self.lyrics {
             let max_s = lines.len().saturating_sub(1);
-            self.lyrics_scroll = (self.lyrics_scroll as isize + delta).clamp(0, max_s as isize) as usize;
+            self.lyrics_scroll =
+                (self.lyrics_scroll as isize + delta).clamp(0, max_s as isize) as usize;
         }
     }
 
@@ -946,9 +950,9 @@ impl App {
         self.active_tab = tab;
         if tab == SourceTab::Radio && !self.radio_loaded_once && !self.radio_busy {
             self.radio_busy = true;
-            let _ = self
-                .stream_req_tx
-                .try_send(StreamRequest::RadioSearch { query: String::new() });
+            let _ = self.stream_req_tx.try_send(StreamRequest::RadioSearch {
+                query: String::new(),
+            });
         }
     }
 
@@ -964,7 +968,9 @@ impl App {
                 let q = self.search_query.trim().to_string();
                 if !q.is_empty() {
                     self.yt_busy = true;
-                    let _ = self.stream_req_tx.try_send(StreamRequest::YtSearch { query: q });
+                    let _ = self
+                        .stream_req_tx
+                        .try_send(StreamRequest::YtSearch { query: q });
                 }
             }
             SourceTab::Radio => {
@@ -1011,7 +1017,11 @@ impl App {
                         sample_rate: None,
                         channels: Some(2),
                         bit_depth: None,
-                        bitrate_kbps: if st.bitrate > 0 { Some(st.bitrate) } else { None },
+                        bitrate_kbps: if st.bitrate > 0 {
+                            Some(st.bitrate)
+                        } else {
+                            None
+                        },
                         file_size: 0,
                         mtime_secs: 0,
                         first_seen_secs: 0,
@@ -1044,9 +1054,10 @@ impl App {
             .cloned()
             .unwrap_or_else(|| PathBuf::from("."));
         self.set_status(format!("Скачиваю «{}» в {}...", item.title, dest.display()));
-        let _ = self
-            .stream_req_tx
-            .try_send(StreamRequest::YtDownload { item, dest_dir: dest });
+        let _ = self.stream_req_tx.try_send(StreamRequest::YtDownload {
+            item,
+            dest_dir: dest,
+        });
     }
 
     pub fn install_yt_dlp(&mut self) {
@@ -1114,7 +1125,10 @@ impl App {
                 device_name: self.config.audio_device.clone(),
                 mode: self.config.output_mode,
             });
-            self.set_status(format!("Режим вывода: WASAPI {:?}", self.config.output_mode));
+            self.set_status(format!(
+                "Режим вывода: WASAPI {:?}",
+                self.config.output_mode
+            ));
         }
         #[cfg(not(windows))]
         {

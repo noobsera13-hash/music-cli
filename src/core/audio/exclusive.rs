@@ -7,9 +7,7 @@ use ringbuf::{HeapCons, HeapProd};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
-use wasapi::{
-    DeviceEnumerator, Direction, SampleType, StreamMode, WaveFormat, initialize_mta,
-};
+use wasapi::{DeviceEnumerator, Direction, SampleType, StreamMode, WaveFormat, initialize_mta};
 
 pub struct ExclusiveOutput {
     stop_flag: Arc<AtomicBool>,
@@ -168,15 +166,19 @@ impl ExclusiveOutput {
                                 raw_buf[off + 4..off + 8].copy_from_slice(&r.to_le_bytes());
                             }
                         } else if bits == 32 {
-                            let li = ((l * 8_388_607.0).clamp(-8_388_608.0, 8_388_607.0) as i32) << 8;
-                            let ri = ((r * 8_388_607.0).clamp(-8_388_608.0, 8_388_607.0) as i32) << 8;
+                            let li =
+                                ((l * 8_388_607.0).clamp(-8_388_608.0, 8_388_607.0) as i32) << 8;
+                            let ri =
+                                ((r * 8_388_607.0).clamp(-8_388_608.0, 8_388_607.0) as i32) << 8;
                             raw_buf[off..off + 4].copy_from_slice(&li.to_le_bytes());
                             if channels >= 2 {
                                 raw_buf[off + 4..off + 8].copy_from_slice(&ri.to_le_bytes());
                             }
                         } else if bits == 16 {
-                            let li = (l * i16::MAX as f32).clamp(i16::MIN as f32, i16::MAX as f32) as i16;
-                            let ri = (r * i16::MAX as f32).clamp(i16::MIN as f32, i16::MAX as f32) as i16;
+                            let li = (l * i16::MAX as f32).clamp(i16::MIN as f32, i16::MAX as f32)
+                                as i16;
+                            let ri = (r * i16::MAX as f32).clamp(i16::MIN as f32, i16::MAX as f32)
+                                as i16;
                             raw_buf[off..off + 2].copy_from_slice(&li.to_le_bytes());
                             if channels >= 2 {
                                 raw_buf[off + 2..off + 4].copy_from_slice(&ri.to_le_bytes());
@@ -281,7 +283,9 @@ fn pull_stereo_frame(
                     continue;
                 }
                 if b.is_track_end {
-                    shared.ended_generation.store(b.generation, Ordering::Release);
+                    shared
+                        .ended_generation
+                        .store(b.generation, Ordering::Release);
                     return (0.0, 0.0);
                 }
                 shared.current_track_id.store(b.track_id, Ordering::Relaxed);

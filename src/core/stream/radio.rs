@@ -198,15 +198,17 @@ pub fn curated_stations() -> Vec<RadioStation> {
     entries
         .iter()
         .enumerate()
-        .map(|(i, &(name, url, country, codec, bitrate, tags))| RadioStation {
-            uuid: format!("curated-{i:02}"),
-            name: name.to_string(),
-            url_resolved: url.to_string(),
-            country: country.to_string(),
-            codec: codec.to_string(),
-            bitrate,
-            tags: tags.to_string(),
-        })
+        .map(
+            |(i, &(name, url, country, codec, bitrate, tags))| RadioStation {
+                uuid: format!("curated-{i:02}"),
+                name: name.to_string(),
+                url_resolved: url.to_string(),
+                country: country.to_string(),
+                codec: codec.to_string(),
+                bitrate,
+                tags: tags.to_string(),
+            },
+        )
         .collect()
 }
 
@@ -268,10 +270,7 @@ pub fn search_radio_stations(query: &str) -> Result<Vec<RadioStation>, String> {
                         if s.hls.unwrap_or(0) != 0 {
                             continue;
                         }
-                        let Some(url) = s
-                            .url_resolved
-                            .filter(|u| !u.trim().is_empty())
-                            .or(s.url)
+                        let Some(url) = s.url_resolved.filter(|u| !u.trim().is_empty()).or(s.url)
                         else {
                             continue;
                         };

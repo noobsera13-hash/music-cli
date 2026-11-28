@@ -67,7 +67,7 @@ fn draw_tabs(frame: &mut Frame, app: &mut App, area: Rect) {
             Constraint::Length(2),
             Constraint::Length(10), // 2 youtube
             Constraint::Length(2),
-            Constraint::Length(8),  // 3 радио
+            Constraint::Length(8), // 3 радио
             Constraint::Min(0),
             Constraint::Length(count_w),
         ])
@@ -87,9 +87,18 @@ fn draw_tabs(frame: &mut Frame, app: &mut App, area: Rect) {
         }
     };
 
-    frame.render_widget(Paragraph::new("1 локальные").style(style_for(SourceTab::Local)), tabs[0]);
-    frame.render_widget(Paragraph::new("2 youtube").style(style_for(SourceTab::YouTube)), tabs[2]);
-    frame.render_widget(Paragraph::new("3 радио").style(style_for(SourceTab::Radio)), tabs[4]);
+    frame.render_widget(
+        Paragraph::new("1 локальные").style(style_for(SourceTab::Local)),
+        tabs[0],
+    );
+    frame.render_widget(
+        Paragraph::new("2 youtube").style(style_for(SourceTab::YouTube)),
+        tabs[2],
+    );
+    frame.render_widget(
+        Paragraph::new("3 радио").style(style_for(SourceTab::Radio)),
+        tabs[4],
+    );
     frame.render_widget(
         Paragraph::new(count_str).style(Style::default().fg(Color::Rgb(95, 102, 118))),
         tabs[6],
@@ -130,7 +139,12 @@ fn draw_search_and_sort(frame: &mut Frame, app: &mut App, area: Rect) {
 
     let search_line = if app.search_focused {
         Line::from(vec![
-            Span::styled("/ ", Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                "/ ",
+                Style::default()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD),
+            ),
             Span::styled(&app.search_query, Style::default().fg(Color::White)),
             Span::styled("▌", Style::default().fg(Color::Cyan)),
         ])
@@ -167,7 +181,10 @@ fn draw_local_list(frame: &mut Frame, app: &mut App, area: Rect) {
         frame.render_widget(
             Paragraph::new(vec![
                 Line::from(""),
-                Line::from(Span::styled(msg, Style::default().fg(Color::Rgb(100, 108, 122)))),
+                Line::from(Span::styled(
+                    msg,
+                    Style::default().fg(Color::Rgb(100, 108, 122)),
+                )),
             ]),
             area,
         );
@@ -277,7 +294,11 @@ fn draw_local_list(frame: &mut Frame, app: &mut App, area: Rect) {
                     let row_style = if is_selected {
                         Style::default()
                             .bg(Color::Rgb(28, 34, 46))
-                            .fg(if is_playing { Color::Cyan } else { Color::White })
+                            .fg(if is_playing {
+                                Color::Cyan
+                            } else {
+                                Color::White
+                            })
                             .add_modifier(Modifier::BOLD)
                     } else if is_playing {
                         Style::default()
@@ -338,7 +359,10 @@ fn draw_youtube_list(frame: &mut Frame, app: &mut App, area: Rect) {
         frame.render_widget(
             Paragraph::new(vec![
                 Line::from(""),
-                Line::from(Span::styled(msg, Style::default().fg(Color::Rgb(110, 118, 134)))),
+                Line::from(Span::styled(
+                    msg,
+                    Style::default().fg(Color::Rgb(110, 118, 134)),
+                )),
             ]),
             area,
         );
@@ -413,7 +437,10 @@ fn draw_radio_list(frame: &mut Frame, app: &mut App, area: Rect) {
         frame.render_widget(
             Paragraph::new(vec![
                 Line::from(""),
-                Line::from(Span::styled(msg, Style::default().fg(Color::Rgb(110, 118, 134)))),
+                Line::from(Span::styled(
+                    msg,
+                    Style::default().fg(Color::Rgb(110, 118, 134)),
+                )),
             ]),
             area,
         );
@@ -439,7 +466,11 @@ fn draw_radio_list(frame: &mut Frame, app: &mut App, area: Rect) {
         .map(|(off, st)| {
             let abs = app.radio_scroll + off;
             let is_sel = abs == app.radio_selected;
-            let is_fav = app.config.favorite_stations.iter().any(|f| f.uuid == st.uuid);
+            let is_fav = app
+                .config
+                .favorite_stations
+                .iter()
+                .any(|f| f.uuid == st.uuid);
             let prefix = if is_fav {
                 "★ "
             } else if is_sel {

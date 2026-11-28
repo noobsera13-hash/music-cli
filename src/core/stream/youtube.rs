@@ -29,16 +29,24 @@ const YT_DLP_RELEASE_URL: &str =
 const YT_DLP_RELEASE_URL: &str =
     "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux";
 #[cfg(all(not(windows), not(target_os = "linux")))]
-const YT_DLP_RELEASE_URL: &str =
-    "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp";
+const YT_DLP_RELEASE_URL: &str = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp";
 
 #[derive(Debug, Clone)]
 pub enum StreamRequest {
-    YtSearch { query: String },
-    YtResolveAndPlay { item: YtTrackItem },
-    YtDownload { item: YtTrackItem, dest_dir: PathBuf },
+    YtSearch {
+        query: String,
+    },
+    YtResolveAndPlay {
+        item: YtTrackItem,
+    },
+    YtDownload {
+        item: YtTrackItem,
+        dest_dir: PathBuf,
+    },
     YtInstallHelper,
-    RadioSearch { query: String },
+    RadioSearch {
+        query: String,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -127,7 +135,7 @@ pub fn spawn_stream_worker() -> (Sender<StreamRequest>, Receiver<StreamResult>) 
 }
 
 fn hidden_cmd(bin: &PathBuf) -> Command {
-    let mut cmd = Command::new(bin);
+    let cmd = Command::new(bin);
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
     cmd
@@ -432,7 +440,10 @@ fn yt_search(query: &str) -> StreamResult {
 /// 1) `cookies.txt` if present (always works even when browser is open)
 /// 2) No cookies (works on residential IPs out-of-the-box)
 /// 3) `--cookies-from-browser` (firefox -> vivaldi -> chrome -> edge) if YouTube asks for sign-in.
-fn run_yt_dlp_with_auth(bin: &PathBuf, extra_args: &[&str]) -> Result<std::process::Output, String> {
+fn run_yt_dlp_with_auth(
+    bin: &PathBuf,
+    extra_args: &[&str],
+) -> Result<std::process::Output, String> {
     // 1. Explicit cookies.txt takes priority (never locked by open Chromium browser)
     if let Some(cookies_path) = find_cookies_file() {
         let mut cmd = hidden_cmd(bin);
@@ -467,7 +478,8 @@ fn run_yt_dlp_with_auth(bin: &PathBuf, extra_args: &[&str]) -> Result<std::proce
     let mut browser_locked = false;
     for browser in ["firefox", "vivaldi", "chrome", "chromium", "brave", "edge"] {
         let mut cmd = hidden_cmd(bin);
-        cmd.args(["--cookies-from-browser", browser]).args(extra_args);
+        cmd.args(["--cookies-from-browser", browser])
+            .args(extra_args);
         if let Ok(attempt) = cmd.output() {
             if attempt.status.success() {
                 return Ok(attempt);
@@ -546,10 +558,11 @@ fn yt_resolve(item: &YtTrackItem) -> StreamResult {
         .map(|s| (s * 1000.0) as u64)
         .or(item.duration_ms);
 
-    let cover_url = item
-        .thumbnail
-        .clone()
-        .or_else(|| v.get("thumbnail").and_then(|s| s.as_str()).map(|s| s.to_string()));
+    let cover_url = item.thumbnail.clone().or_else(|| {
+        v.get("thumbnail")
+            .and_then(|s| s.as_str())
+            .map(|s| s.to_string())
+    });
 
     let mut updated = item.clone();
     if updated.artist == "YouTube" || updated.artist == "YouTube Music" {

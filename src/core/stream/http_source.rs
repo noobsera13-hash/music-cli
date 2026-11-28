@@ -40,9 +40,7 @@ impl RangeMediaSource {
             }
         }
 
-        let mut resp = req
-            .call()
-            .map_err(|e| format!("Ошибка HTTP-потока: {e}"))?;
+        let mut resp = req.call().map_err(|e| format!("Ошибка HTTP-потока: {e}"))?;
         let status = resp.status().as_u16();
 
         let (total_len, seekable) = if status == 206 {
@@ -88,7 +86,11 @@ impl RangeMediaSource {
 
     fn fetch_page(&mut self, page_idx: u64) -> io::Result<&[u8]> {
         if self.cache.contains_key(&page_idx) {
-            return Ok(self.cache.get(&page_idx).map(|v| v.as_slice()).unwrap_or(&[]));
+            return Ok(self
+                .cache
+                .get(&page_idx)
+                .map(|v| v.as_slice())
+                .unwrap_or(&[]));
         }
 
         let start = page_idx * PAGE_SIZE as u64;
@@ -131,7 +133,11 @@ impl RangeMediaSource {
         }
         self.cache.insert(page_idx, data);
         self.lru.push_back(page_idx);
-        Ok(self.cache.get(&page_idx).map(|v| v.as_slice()).unwrap_or(&[]))
+        Ok(self
+            .cache
+            .get(&page_idx)
+            .map(|v| v.as_slice())
+            .unwrap_or(&[]))
     }
 }
 

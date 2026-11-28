@@ -86,17 +86,23 @@ fn draw_mode_bar(frame: &mut Frame, app: &mut App, area: Rect) {
     let sep = Style::default().fg(Color::Rgb(55, 62, 74));
 
     frame.render_widget(
-        Paragraph::new(cov_txt).style(style).alignment(Alignment::Center),
+        Paragraph::new(cov_txt)
+            .style(style)
+            .alignment(Alignment::Center),
         row[1],
     );
     frame.render_widget(Paragraph::new("·").style(sep), row[2]);
     frame.render_widget(
-        Paragraph::new(gly_txt).style(style).alignment(Alignment::Center),
+        Paragraph::new(gly_txt)
+            .style(style)
+            .alignment(Alignment::Center),
         row[3],
     );
     frame.render_widget(Paragraph::new("·").style(sep), row[4]);
     frame.render_widget(
-        Paragraph::new(viz_txt).style(style).alignment(Alignment::Center),
+        Paragraph::new(viz_txt)
+            .style(style)
+            .alignment(Alignment::Center),
         row[5],
     );
 }
@@ -204,11 +210,15 @@ fn draw_controls(frame: &mut Frame, app: &mut App, btn_area: Rect, aux_area: Rec
         .add_modifier(Modifier::BOLD);
 
     frame.render_widget(
-        Paragraph::new("-10").style(normal).alignment(Alignment::Center),
+        Paragraph::new("-10")
+            .style(normal)
+            .alignment(Alignment::Center),
         btns[1],
     );
     frame.render_widget(
-        Paragraph::new("|◀").style(normal).alignment(Alignment::Center),
+        Paragraph::new("|◀")
+            .style(normal)
+            .alignment(Alignment::Center),
         btns[3],
     );
     frame.render_widget(
@@ -218,11 +228,15 @@ fn draw_controls(frame: &mut Frame, app: &mut App, btn_area: Rect, aux_area: Rec
         btns[5],
     );
     frame.render_widget(
-        Paragraph::new("▶|").style(normal).alignment(Alignment::Center),
+        Paragraph::new("▶|")
+            .style(normal)
+            .alignment(Alignment::Center),
         btns[7],
     );
     frame.render_widget(
-        Paragraph::new("+10").style(normal).alignment(Alignment::Center),
+        Paragraph::new("+10")
+            .style(normal)
+            .alignment(Alignment::Center),
         btns[9],
     );
 

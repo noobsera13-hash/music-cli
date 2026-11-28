@@ -175,7 +175,11 @@ impl AudioEngine {
             .unwrap_or_default();
         let track_raw = self.shared_state.current_track_id.load(Ordering::Relaxed);
         PlaybackSnapshot {
-            track_id: if track_raw == 0 { None } else { Some(track_raw) },
+            track_id: if track_raw == 0 {
+                None
+            } else {
+                Some(track_raw)
+            },
             generation: self.shared_state.active_generation.load(Ordering::Relaxed),
             position_ms: self.shared_state.position_ms.load(Ordering::Relaxed),
             duration_ms: meta.duration_ms,
@@ -324,7 +328,9 @@ fn run_control_loop(
                     let resume_ms = shared.position_ms.load(Ordering::Relaxed);
                     shared.paused.store(true, Ordering::Release);
                     generation += 1;
-                    shared.active_generation.store(generation, Ordering::Release);
+                    shared
+                        .active_generation
+                        .store(generation, Ordering::Release);
 
                     // Create a fresh PCM ringbuffer for the new audio output
                     let rb_new = HeapRb::<PcmBlock>::new(96);
@@ -416,7 +422,9 @@ fn run_control_loop(
                 }
                 AudioCommand::Stop => {
                     generation += 1;
-                    shared.active_generation.store(generation, Ordering::Release);
+                    shared
+                        .active_generation
+                        .store(generation, Ordering::Release);
                     shared.paused.store(true, Ordering::Release);
                     shared.current_track_id.store(0, Ordering::Release);
                     shared.position_ms.store(0, Ordering::Release);
@@ -436,12 +444,8 @@ fn run_control_loop(
                     primed = None;
                     if let Some(p) = playable
                         && matches!(p.source, crate::core::types::TrackSource::Local(_))
-                        && let Ok(dec) = TrackDecoder::open(
-                            &p,
-                            out_info.sample_rate,
-                            out_info.channels,
-                            None,
-                        )
+                        && let Ok(dec) =
+                            TrackDecoder::open(&p, out_info.sample_rate, out_info.channels, None)
                     {
                         primed = Some((p, dec));
                     }
@@ -453,7 +457,9 @@ fn run_control_loop(
                 } => {
                     pending_seek = None;
                     generation += 1;
-                    shared.active_generation.store(generation, Ordering::Release);
+                    shared
+                        .active_generation
+                        .store(generation, Ordering::Release);
                     shared.paused.store(true, Ordering::Release);
                     primed = None;
                     set_state(TransportState::Buffering, &meta, &evt_tx);
@@ -548,7 +554,9 @@ fn run_control_loop(
             && let Some(dec) = current.as_mut()
         {
             generation += 1;
-            shared.active_generation.store(generation, Ordering::Release);
+            shared
+                .active_generation
+                .store(generation, Ordering::Release);
             match dec.seek_ms(target_ms) {
                 Ok(actual_ms) => {
                     shared.position_ms.store(actual_ms, Ordering::Release);
