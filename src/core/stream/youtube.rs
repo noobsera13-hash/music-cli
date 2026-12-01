@@ -82,6 +82,41 @@ pub fn find_yt_dlp() -> Option<PathBuf> {
     None
 }
 
+/// ffmpeg is optional: it is only needed to embed cover art and to remux
+/// the raw DASH container yt-dlp produces for audio-only downloads.
+#[cfg(windows)]
+pub const FFMPEG_BIN_NAME: &str = "ffmpeg.exe";
+#[cfg(not(windows))]
+pub const FFMPEG_BIN_NAME: &str = "ffmpeg";
+
+pub fn find_ffmpeg() -> Option<PathBuf> {
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        let local = dir.join(FFMPEG_BIN_NAME);
+        if local.is_file() {
+            return Some(local);
+        }
+        let nested = dir.join("ffmpeg").join(FFMPEG_BIN_NAME);
+        if nested.is_file() {
+            return Some(nested);
+        }
+    }
+    let managed = app_data_dir().join("bin").join(FFMPEG_BIN_NAME);
+    if managed.is_file() {
+        return Some(managed);
+    }
+    if let Ok(path_var) = std::env::var("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let cand = dir.join(FFMPEG_BIN_NAME);
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+    }
+    None
+}
+
 /// Looks for a Netscape `cookies.txt` next to the exe or in `%LOCALAPPDATA%\term-player\cookies.txt`.
 /// Using `cookies.txt` works even while Vivaldi / Chrome / Edge is open!
 pub fn find_cookies_file() -> Option<PathBuf> {
@@ -583,16 +618,37 @@ fn yt_download(item: &YtTrackItem, dest_dir: &PathBuf) -> StreamResult {
     let _ = std::fs::create_dir_all(dest_dir);
     let template = dest_dir.join("%(uploader)s - %(title)s.%(ext)s");
     let tpl_str = template.to_string_lossy().to_string();
-    let args = [
-        "--ignore-config",
-        "--no-playlist",
-        "--no-overwrites",
-        "-f",
-        "bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio",
-        "-o",
-        tpl_str.as_str(),
-        item.webpage_url.as_str(),
+
+    let mut owned: Vec<String> = vec![
+        "--ignore-config".into(),
+        "--no-playlist".into(),
+        "--no-overwrites".into(),
+        // Proper title/artist/album tags: the library prefers tags over the file name.
+        "--embed-metadata".into(),
+        // yt-dlp names auto-generated channels "Artist - Topic".
+        "--replace-in-metadata".into(),
+        "uploader".into(),
+        r"\s*-\s*Topic$".into(),
+        String::new(),
+        "-f".into(),
+        "bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio".into(),
+        "-o".into(),
+        tpl_str,
     ];
+
+    // Cover art is optional: without ffmpeg yt-dlp can still embed basic tags.
+    if let Some(ffmpeg) = find_ffmpeg() {
+        owned.push("--embed-thumbnail".into());
+        owned.push("--convert-thumbnails".into());
+        owned.push("jpg".into());
+        if let Some(dir) = ffmpeg.parent() {
+            owned.push("--ffmpeg-location".into());
+            owned.push(dir.to_string_lossy().to_string());
+        }
+    }
+
+    owned.push(item.webpage_url.clone());
+    let args: Vec<&str> = owned.iter().map(|s| s.as_str()).collect();
 
     match run_yt_dlp_with_auth(&bin, &args) {
         Ok(_) => StreamResult::YtDownloadDone {
