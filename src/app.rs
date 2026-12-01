@@ -356,6 +356,8 @@ impl App {
                 }
                 StreamResult::YtDownloadDone { title, path } => {
                     self.set_status(format!("Скачано: {title} → {}", path.display()));
+                    // Pick the new file up immediately instead of waiting for a restart.
+                    self.rescan_library();
                 }
                 StreamResult::YtHelperInstalled(path) => {
                     self.yt_busy = false;
@@ -421,9 +423,11 @@ impl App {
                 AudioEvent::Error { message, .. } => {
                     self.set_status(message);
                 }
-                AudioEvent::TransportChanged(_)
-                | AudioEvent::SeekCompleted { .. }
-                | AudioEvent::DeviceChanged(_) => {}
+                AudioEvent::DeviceChanged(info) => {
+                    // Output sample rate may have changed: rebin the spectrum.
+                    self.analyzer.set_sample_rate(info.sample_rate);
+                }
+                AudioEvent::TransportChanged(_) | AudioEvent::SeekCompleted { .. } => {}
             }
         }
 
@@ -449,6 +453,11 @@ impl App {
                 LibraryEvent::ScanFinished { total, errors } => {
                     self.scanning = false;
                     self.scanned_count = total;
+                    // Drop entries whose files disappeared (e.g. deleted while the app is open).
+                    self.tracks_by_id.retain(|_, t| match &t.source {
+                        TrackSource::Local(p) => p.exists(),
+                        _ => true,
+                    });
                     if errors > 0 {
                         self.set_status(format!(
                             "Сканирование завершено: {total} треков ({errors} пропущено)"
@@ -940,6 +949,20 @@ impl App {
         self.library_rx = lib_rx;
         spawn_library_scan(self.roots.clone(), lib_tx, self.scan_cancel.clone());
         self.set_status(format!("Папка библиотеки: {}", path.display()));
+    }
+
+    /// Re-scan the current library roots without changing the selected folder.
+    /// Used after a YouTube download so the new file shows up immediately.
+    pub fn rescan_library(&mut self) {
+        if self.roots.is_empty() {
+            return;
+        }
+        self.scan_cancel.store(true, Ordering::Relaxed);
+        self.scan_cancel = Arc::new(AtomicBool::new(false));
+        let (lib_tx, lib_rx) = bounded::<LibraryEvent>(128);
+        self.library_rx = lib_rx;
+        self.scanning = true;
+        spawn_library_scan(self.roots.clone(), lib_tx, self.scan_cancel.clone());
     }
 
     pub fn switch_tab(&mut self, tab: SourceTab) {

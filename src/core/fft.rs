@@ -1,4 +1,4 @@
-use ringbuf::HeapCons;
+use crate::core::audio::AnalysisSlot;
 use ringbuf::traits::Consumer;
 use rustfft::FftPlanner;
 use rustfft::num_complex::Complex;
@@ -31,7 +31,7 @@ impl Default for AnalysisFrame {
 }
 
 pub struct AudioAnalyzer {
-    cons: HeapCons<(f32, f32)>,
+    cons: AnalysisSlot,
     sample_rate: f32,
     ring_l: [f32; FFT_SIZE],
     ring_r: [f32; FFT_SIZE],
@@ -47,7 +47,7 @@ pub struct AudioAnalyzer {
 }
 
 impl AudioAnalyzer {
-    pub fn new(cons: HeapCons<(f32, f32)>, sample_rate: u32) -> Self {
+    pub fn new(cons: AnalysisSlot, sample_rate: u32) -> Self {
         let sr = (sample_rate.max(8000)) as f32;
         let mut hann = [0.0f32; FFT_SIZE];
         for (i, w) in hann.iter_mut().enumerate() {
@@ -77,17 +77,32 @@ impl AudioAnalyzer {
         }
     }
 
+    /// Called when the audio output device changes: FFT bins are rate-dependent,
+    /// so they must be recomputed or the spectrum would be wrong.
+    pub fn set_sample_rate(&mut self, sample_rate: u32) {
+        let sr = (sample_rate.max(8000)) as f32;
+        if (sr - self.sample_rate).abs() < 1.0 {
+            return;
+        }
+        self.sample_rate = sr;
+        self.band_ranges = compute_log_bands(sr, FFT_SIZE);
+    }
+
     pub fn update(&mut self, dt_secs: f32, active: bool) -> &AnalysisFrame {
         let mut received = 0usize;
         // Drain up to 8192 samples per UI tick so we stay synced with latest output
-        while received < 8192 {
-            let Some((l, r)) = self.cons.try_pop() else {
-                break;
-            };
-            self.ring_l[self.write_pos] = l;
-            self.ring_r[self.write_pos] = r;
-            self.write_pos = (self.write_pos + 1) % FFT_SIZE;
-            received += 1;
+        if let Ok(mut slot) = self.cons.lock()
+            && let Some(cons) = slot.as_mut()
+        {
+            while received < 8192 {
+                let Some((l, r)) = cons.try_pop() else {
+                    break;
+                };
+                self.ring_l[self.write_pos] = l;
+                self.ring_r[self.write_pos] = r;
+                self.write_pos = (self.write_pos + 1) % FFT_SIZE;
+                received += 1;
+            }
         }
 
         if !active || (received == 0 && self.frame.energy < 0.001) {
@@ -234,7 +249,9 @@ mod tests {
         let rb = HeapRb::<(f32, f32)>::new(8192);
         let (mut prod, cons) = rb.split();
         let sr = 48_000u32;
-        let mut analyzer = AudioAnalyzer::new(cons, sr);
+        let cons_slot: crate::core::audio::AnalysisSlot =
+            std::sync::Arc::new(std::sync::Mutex::new(Some(cons)));
+        let mut analyzer = AudioAnalyzer::new(cons_slot, sr);
 
         // Feed 60 Hz sine wave -> bass must rise strongly
         for i in 0..FFT_SIZE {
