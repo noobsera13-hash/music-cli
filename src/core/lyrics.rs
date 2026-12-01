@@ -5,6 +5,7 @@ use lofty::file::TaggedFileExt;
 use lofty::probe::Probe;
 use lofty::tag::ItemKey;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -72,6 +73,19 @@ struct CachedLyrics {
     source: String,
     synced: Vec<LyricLine>,
     plain: Vec<String>,
+    /// Unix seconds when the entry was written. Old caches (0) are treated as expired.
+    #[serde(default)]
+    saved_at: u64,
+}
+
+/// A "not found" answer is retried after this delay instead of being cached forever.
+const MISS_TTL_SECS: u64 = 6 * 3600;
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 #[derive(Debug, Deserialize)]
@@ -91,7 +105,7 @@ pub fn spawn_lyrics_worker() -> (Sender<LyricsRequest>, Receiver<LyricsLoaded>) 
         .name("lyrics-worker".into())
         .spawn(move || {
             let agent = ureq::Agent::config_builder()
-                .timeout_global(Some(Duration::from_secs(7)))
+                .timeout_global(Some(Duration::from_secs(6)))
                 .user_agent("term-player/0.1 (https://github.com/local/term-player)")
                 .build()
                 .new_agent();
@@ -140,7 +154,40 @@ fn resolve_lyrics(agent: &ureq::Agent, req: &LyricsRequest) -> LyricsState {
         return state;
     }
 
+    // 5. Fallback provider: plain (unsynced) lyrics. LRCLIB is frequently overloaded
+    //    and answers with a stalled chunked body, so a second source matters.
+    if let Some(state) = fetch_lyrics_ovh(agent, req) {
+        save_cached_lyrics(req.track_id, &state);
+        return state;
+    }
+
     LyricsState::Unavailable
+}
+
+fn fetch_lyrics_ovh(agent: &ureq::Agent, req: &LyricsRequest) -> Option<LyricsState> {
+    let artist = clean_field(&req.artist);
+    let track = clean_field(&req.title);
+    if artist.is_empty() || artist == "Неизвестный артист" || track.is_empty() {
+        return None;
+    }
+
+    let mut url = Url::parse("https://api.lyrics.ovh/v1").ok()?;
+    url.path_segments_mut()
+        .ok()?
+        .push(&artist)
+        .push(&track);
+
+    let mut resp = agent.get(url.as_str()).call().ok()?;
+    let value: Value = resp.body_mut().read_json().ok()?;
+    let text = value.get("lyrics").and_then(|l| l.as_str())?;
+    let lines = split_plain_lines(text);
+    if lines.is_empty() {
+        return None;
+    }
+    Some(LyricsState::Plain {
+        lines,
+        source: "lyrics.ovh".to_string(),
+    })
 }
 
 fn load_sidecar_lrc(audio_path: &Path) -> Option<LyricsState> {
@@ -205,36 +252,49 @@ fn load_cached_lyrics(track_id: TrackId) -> Option<LyricsState> {
             source: cached.source,
         }),
         "instrumental" => Some(LyricsState::Instrumental),
-        "miss" => Some(LyricsState::Unavailable),
+        // A miss is only trusted for a while: one network hiccup must not
+        // disable lyrics for this track forever.
+        "miss" => {
+            if now_secs().saturating_sub(cached.saved_at) < MISS_TTL_SECS {
+                Some(LyricsState::Unavailable)
+            } else {
+                None
+            }
+        }
         _ => None,
     }
 }
 
 fn save_cached_lyrics(track_id: TrackId, state: &LyricsState) {
+    let saved_at = now_secs();
     let cached = match state {
         LyricsState::Synced { lines, source } => CachedLyrics {
             kind: "synced".to_string(),
             source: source.clone(),
             synced: lines.clone(),
             plain: Vec::new(),
+            saved_at,
         },
         LyricsState::Plain { lines, source } => CachedLyrics {
             kind: "plain".to_string(),
             source: source.clone(),
             synced: Vec::new(),
             plain: lines.clone(),
+            saved_at,
         },
         LyricsState::Instrumental => CachedLyrics {
             kind: "instrumental".to_string(),
             source: "lrclib".to_string(),
             synced: Vec::new(),
             plain: Vec::new(),
+            saved_at,
         },
         LyricsState::Unavailable => CachedLyrics {
             kind: "miss".to_string(),
             source: "lrclib".to_string(),
             synced: Vec::new(),
             plain: Vec::new(),
+            saved_at,
         },
         _ => return,
     };
@@ -243,43 +303,61 @@ fn save_cached_lyrics(track_id: TrackId, state: &LyricsState) {
     }
 }
 
+/// "конец солнечных дней - Topic" -> "конец солнечных дней" etc.
+/// Keeps queries clean even when the file has no proper tags yet.
+fn clean_field(s: &str) -> String {
+    let t = s.trim();
+    let t = t.strip_suffix(" - Topic").unwrap_or(t);
+    let t = t.strip_prefix("Topic - ").unwrap_or(t);
+    t.trim().to_string()
+}
+
 fn fetch_lrclib(agent: &ureq::Agent, req: &LyricsRequest) -> Option<LyricsState> {
-    if req.title.trim().is_empty() {
+    let track = clean_field(&req.title);
+    let artist = clean_field(&req.artist);
+    let album = clean_field(&req.album);
+    if track.is_empty() {
         return None;
     }
 
-    // 1. Exact /api/get lookup
+    // 1. Exact /api/get lookup.
+    // Duration is intentionally NOT sent: with a slightly different value lrclib either
+    // 404s or answers very slowly, and /api/search below filters by duration anyway.
     let mut url = Url::parse("https://lrclib.net/api/get").ok()?;
     {
         let mut q = url.query_pairs_mut();
-        q.append_pair("track_name", req.title.trim());
-        if !req.artist.trim().is_empty() && req.artist != "Неизвестный артист" {
-            q.append_pair("artist_name", req.artist.trim());
+        q.append_pair("track_name", &track);
+        if !artist.is_empty() && artist != "Неизвестный артист" {
+            q.append_pair("artist_name", &artist);
         }
-        if !req.album.trim().is_empty() {
-            q.append_pair("album_name", req.album.trim());
-        }
-        if let Some(dur_ms) = req.duration_ms {
-            q.append_pair("duration", &(dur_ms / 1000).to_string());
+        if !album.is_empty() {
+            q.append_pair("album_name", &album);
         }
     }
 
-    if let Ok(mut resp) = agent.get(url.as_str()).call() {
-        if let Ok(item) = resp.body_mut().read_json::<LrclibResponse>() {
-            if let Some(state) = convert_lrclib_item(item) {
+    match agent.get(url.as_str()).call() {
+        Ok(mut resp) => {
+            if let Ok(item) = resp.body_mut().read_json::<LrclibResponse>()
+                && let Some(state) = convert_lrclib_item(item)
+            {
                 return Some(state);
             }
         }
+        // 404 = lrclib simply has no such track: try the fuzzy search below.
+        Err(ureq::Error::StatusCode(404)) => {}
+        // Timeout / broken connection: the search endpoint would stall the same way,
+        // so let the caller fall back to another provider immediately.
+        Err(_) => return None,
     }
 
     // 2. Fallback /api/search if exact match missed (e.g. album tag differed)
     let mut search_url = Url::parse("https://lrclib.net/api/search").ok()?;
     {
         let mut q = search_url.query_pairs_mut();
-        let query = if req.artist == "Неизвестный артист" || req.artist.trim().is_empty() {
-            req.title.trim().to_string()
+        let query = if artist.is_empty() || artist == "Неизвестный артист" {
+            track.clone()
         } else {
-            format!("{} {}", req.artist.trim(), req.title.trim())
+            format!("{artist} {track}")
         };
         q.append_pair("q", &query);
     }

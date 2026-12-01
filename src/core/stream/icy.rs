@@ -117,13 +117,13 @@ impl LiveIcySource {
                     }
 
                     if !audio_out.is_empty() {
-                        let mut guard = shared_bg.buf.lock().unwrap();
+                        let mut guard = shared_bg.buf.lock().unwrap_or_else(|e| e.into_inner());
                         while guard.len() > MAX_LIVE_BUF && !shared_bg.cancel.load(Ordering::Relaxed)
                         {
                             let (g, _) = shared_bg
                                 .cv
                                 .wait_timeout(guard, Duration::from_millis(50))
-                                .unwrap();
+                                .unwrap_or_else(|e| e.into_inner());
                             guard = g;
                         }
                         if shared_bg.cancel.load(Ordering::Relaxed) {
@@ -152,7 +152,7 @@ impl Drop for LiveIcySource {
 
 impl Read for LiveIcySource {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let mut guard = self.shared.buf.lock().unwrap();
+        let mut guard = self.shared.buf.lock().unwrap_or_else(|e| e.into_inner());
         loop {
             if !guard.is_empty() {
                 let n = guard.len().min(buf.len());
@@ -170,7 +170,7 @@ impl Read for LiveIcySource {
                 .shared
                 .cv
                 .wait_timeout(guard, Duration::from_millis(100))
-                .unwrap();
+                .unwrap_or_else(|e| e.into_inner());
             guard = g;
         }
     }

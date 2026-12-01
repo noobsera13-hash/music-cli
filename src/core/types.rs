@@ -439,7 +439,12 @@ impl ZenLayout {
 
 pub fn format_time_ms(ms: u64) -> String {
     let total_secs = ms / 1000;
-    let mins = total_secs / 60;
+    let hours = total_secs / 3600;
+    let mins = (total_secs % 3600) / 60;
     let secs = total_secs % 60;
-    format!("{mins}:{secs:02}")
+    if hours > 0 {
+        format!("{hours}:{mins:02}:{secs:02}")
+    } else {
+        format!("{mins}:{secs:02}")
+    }
 }

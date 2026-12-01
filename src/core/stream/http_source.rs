@@ -88,6 +88,11 @@ impl RangeMediaSource {
 
     fn fetch_page(&mut self, page_idx: u64) -> io::Result<&[u8]> {
         if self.cache.contains_key(&page_idx) {
+            // Real LRU: keep recently used pages at the back of the queue.
+            if let Some(pos) = self.lru.iter().position(|&p| p == page_idx) {
+                self.lru.remove(pos);
+                self.lru.push_back(page_idx);
+            }
             return Ok(self.cache.get(&page_idx).map(|v| v.as_slice()).unwrap_or(&[]));
         }
 
@@ -117,6 +122,35 @@ impl RangeMediaSource {
         let mut resp = req
             .call()
             .map_err(|e| io::Error::other(format!("HTTP Range error: {e}")))?;
+
+        // The server must answer the exact range we asked for, otherwise we would
+        // silently cache bytes from the wrong file offset (audible garbage / fake EOF).
+        let status = resp.status().as_u16();
+        match status {
+            206 => {
+                if let Some(hdr) = resp
+                    .headers()
+                    .get("content-range")
+                    .and_then(|v| v.to_str().ok())
+                    && let Some(range_start) = parse_content_range_start(hdr)
+                    && range_start != start
+                {
+                    return Err(io::Error::other(format!(
+                        "HTTP Range: сервер отдал участок с {range_start} вместо {start}"
+                    )));
+                }
+            }
+            200 => {
+                return Err(io::Error::other(
+                    "Сервер не поддерживает Range: поток нельзя корректно читать дальше первого блока",
+                ));
+            }
+            other => {
+                return Err(io::Error::other(format!(
+                    "HTTP Range: неожиданный код ответа {other}"
+                )));
+            }
+        }
 
         let mut data = Vec::with_capacity(PAGE_SIZE);
         resp.body_mut()
@@ -196,6 +230,12 @@ impl MediaSource for RangeMediaSource {
     fn byte_len(&self) -> Option<u64> {
         self.total_len
     }
+}
+
+fn parse_content_range_start(header: &str) -> Option<u64> {
+    // e.g. "bytes 262144-524287/4839201"
+    let rest = header.split_once(' ')?.1;
+    rest.split_once('-')?.0.trim().parse::<u64>().ok()
 }
 
 fn parse_content_range_total(header: &str) -> Option<u64> {

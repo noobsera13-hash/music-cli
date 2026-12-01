@@ -98,7 +98,14 @@ pub fn library_cache_path() -> PathBuf {
 pub fn load_config() -> AppConfig {
     let path = config_path();
     match fs::read_to_string(&path) {
-        Ok(raw) => serde_json::from_str(&raw).unwrap_or_default(),
+        Ok(raw) => match serde_json::from_str(&raw) {
+            Ok(cfg) => cfg,
+            Err(_) => {
+                // Keep the broken file for diagnostics instead of silently losing settings.
+                let _ = fs::rename(&path, path.with_extension("json.bad"));
+                AppConfig::default()
+            }
+        },
         Err(_) => AppConfig::default(),
     }
 }
@@ -205,17 +212,35 @@ pub fn suggested_music_folders() -> Vec<(String, PathBuf)> {
     out
 }
 
+pub fn home_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        std::env::var("USERPROFILE")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+    }
+    #[cfg(not(windows))]
+    {
+        std::env::var("HOME")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+    }
+}
+
 pub fn expand_user_path(raw: &str) -> PathBuf {
     let trimmed = raw.trim().trim_matches(|c| c == '"' || c == '\'');
-    #[cfg(not(windows))]
-    if let Some(rest) = trimmed.strip_prefix("~/")
-        && let Ok(home) = std::env::var("HOME")
-    {
-        return PathBuf::from(home).join(rest);
-    } else if trimmed == "~"
-        && let Ok(home) = std::env::var("HOME")
-    {
-        return PathBuf::from(home);
+    if let Some(home) = home_dir() {
+        if trimmed == "~" {
+            return home;
+        }
+        if let Some(rest) = trimmed
+            .strip_prefix("~/")
+            .or_else(|| trimmed.strip_prefix("~\\"))
+        {
+            return home.join(rest);
+        }
     }
     PathBuf::from(trimmed)
 }
@@ -230,8 +255,7 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         f.write_all(bytes)?;
         f.sync_all()?;
     }
-    if path.exists() {
-        let _ = fs::remove_file(path);
-    }
+    // `fs::rename` replaces the destination atomically on both Windows and Unix,
+    // so there is no window where the file is missing.
     fs::rename(&tmp, path)
 }

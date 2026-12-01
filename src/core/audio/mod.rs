@@ -22,6 +22,10 @@ use std::time::Duration;
 pub const BLOCK_FRAMES: usize = 256;
 pub const MAX_CHANNELS: usize = 2;
 
+/// The analysis (FFT) consumer, shared with the UI thread so the audio engine can
+/// re-attach a fresh ring buffer when the output device is switched at runtime.
+pub type AnalysisSlot = Arc<std::sync::Mutex<Option<ringbuf::HeapCons<(f32, f32)>>>>;
+
 #[allow(dead_code)]
 #[derive(Clone)]
 pub struct PcmBlock {
@@ -88,7 +92,7 @@ impl AudioEngine {
         initial_volume: f32,
         initial_device: Option<String>,
         initial_mode: OutputMode,
-    ) -> Result<(Self, ringbuf::HeapCons<(f32, f32)>, u32), String> {
+    ) -> Result<(Self, AnalysisSlot, u32), String> {
         let (cmd_tx, cmd_rx) = bounded::<AudioCommand>(64);
         let (evt_tx, evt_rx) = bounded::<AudioEvent>(128);
 
@@ -146,11 +150,21 @@ impl AudioEngine {
 
         let shared_clone = shared_state.clone();
         let meta_clone = snapshot_meta.clone();
+        let analysis_slot: AnalysisSlot = Arc::new(std::sync::Mutex::new(Some(analysis_cons)));
+        let analysis_slot_bg = analysis_slot.clone();
 
         let handle = std::thread::Builder::new()
             .name("audio-control".into())
             .spawn(move || {
-                run_control_loop(cmd_rx, evt_tx, prod, output, shared_clone, meta_clone);
+                run_control_loop(
+                    cmd_rx,
+                    evt_tx,
+                    prod,
+                    output,
+                    shared_clone,
+                    meta_clone,
+                    analysis_slot_bg,
+                );
             })
             .map_err(|e| format!("Не удалось запустить аудиопоток: {e}"))?;
 
@@ -162,7 +176,7 @@ impl AudioEngine {
                 snapshot_meta,
                 _control_thread: Some(handle),
             },
-            analysis_cons,
+            analysis_slot,
             out_rate,
         ))
     }
@@ -234,6 +248,7 @@ fn run_control_loop(
     mut output: ActiveOutput,
     shared: Arc<OutputSharedState>,
     meta: Arc<std::sync::Mutex<SnapshotMeta>>,
+    analysis_slot: AnalysisSlot,
 ) {
     let mut out_info = output.info().clone();
     let mut current: Option<TrackDecoder> = None;
@@ -326,40 +341,40 @@ fn run_control_loop(
                     generation += 1;
                     shared.active_generation.store(generation, Ordering::Release);
 
-                    // Create a fresh PCM ringbuffer for the new audio output
+                    // Fresh PCM ringbuffer for the new audio output.
                     let rb_new = HeapRb::<PcmBlock>::new(96);
                     let (new_prod, new_cons) = rb_new.split();
-                    // Note: analysis ring is kept on initial output; for hot-switched output we attach a dummy ring
-                    let dummy_rb = HeapRb::<(f32, f32)>::new(1024);
-                    let (dummy_prod, _dummy_cons) = dummy_rb.split();
+                    // Fresh analysis ring too: the old consumer belongs to the old output.
+                    let art_rb = HeapRb::<(f32, f32)>::new(16384);
+                    let (art_prod, art_cons) = art_rb.split();
+                    let mut new_analysis_cons = Some(art_cons);
 
                     let opened = match open_output_with_fallback(
                         device_name.as_deref(),
                         mode,
                         new_cons,
-                        dummy_prod,
+                        art_prod,
                         shared.clone(),
                     ) {
-                        Ok((out, msg)) => Ok((out, msg)),
+                        Ok((out, msg)) => Ok((out, msg, new_prod)),
                         Err(e) if e.starts_with("EXCLUSIVE_FALLBACK:") => {
                             let reason = e.trim_start_matches("EXCLUSIVE_FALLBACK:").to_string();
                             let rb_fb = HeapRb::<PcmBlock>::new(96);
                             let (fb_prod, fb_cons) = rb_fb.split();
-                            let drb = HeapRb::<(f32, f32)>::new(1024);
-                            let (dp, _dc) = drb.split();
+                            let drb = HeapRb::<(f32, f32)>::new(16384);
+                            let (dp, dc) = drb.split();
+                            new_analysis_cons = Some(dc);
                             match SharedOutput::open_by_name(
                                 device_name.as_deref(),
                                 fb_cons,
                                 dp,
                                 shared.clone(),
                             ) {
-                                Ok(sh) => {
-                                    prod = fb_prod;
-                                    Ok((
-                                        ActiveOutput::Shared(sh),
-                                        Some(format!("Exclusive недоступен ({reason}) → Shared")),
-                                    ))
-                                }
+                                Ok(sh) => Ok((
+                                    ActiveOutput::Shared(sh),
+                                    Some(format!("Exclusive недоступен ({reason}) → Shared")),
+                                    fb_prod,
+                                )),
                                 Err(e2) => Err(e2),
                             }
                         }
@@ -367,14 +382,13 @@ fn run_control_loop(
                     };
 
                     match opened {
-                        Ok((new_out, warn_msg)) => {
-                            #[cfg(windows)]
-                            let use_new_prod =
-                                matches!(new_out, ActiveOutput::Exclusive(_)) || warn_msg.is_none();
-                            #[cfg(not(windows))]
-                            let use_new_prod = warn_msg.is_none();
-                            if use_new_prod {
-                                prod = new_prod;
+                        Ok((new_out, warn_msg, new_prod)) => {
+                            prod = new_prod;
+                            // Re-attach the fresh analysis ring so the spectrum keeps working.
+                            if let Some(cons) = new_analysis_cons
+                                && let Ok(mut slot) = analysis_slot.lock()
+                            {
+                                *slot = Some(cons);
                             }
                             output = new_out;
                             out_info = output.info().clone();
@@ -390,18 +404,35 @@ fn run_control_loop(
                             }
                             // Re-open current track at new sample rate & resume position
                             if let Some(ref p) = current_playable {
-                                if let Ok(mut dec) = TrackDecoder::open(
+                                match TrackDecoder::open(
                                     p,
                                     out_info.sample_rate,
                                     out_info.channels,
                                     Some(icy_tx.clone()),
                                 ) {
-                                    if resume_ms > 500 && dec.capabilities().seekable {
-                                        let _ = dec.seek_ms(resume_ms);
+                                    Ok(mut dec) => {
+                                        if resume_ms > 500 && dec.capabilities().seekable {
+                                            let _ = dec.seek_ms(resume_ms);
+                                        }
+                                        current = Some(dec);
+                                        playing = was_playing;
+                                        shared.paused.store(!was_playing, Ordering::Release);
                                     }
-                                    current = Some(dec);
-                                    playing = was_playing;
-                                    shared.paused.store(!was_playing, Ordering::Release);
+                                    Err(e) => {
+                                        // Keeping the old decoder would play at the previous
+                                        // sample rate (wrong speed), so stop with a clear error.
+                                        current = None;
+                                        playing = false;
+                                        shared.current_track_id.store(0, Ordering::Release);
+                                        shared.position_ms.store(0, Ordering::Release);
+                                        set_state(TransportState::Stopped, &meta, &evt_tx);
+                                        let _ = evt_tx.send(AudioEvent::Error {
+                                            message: format!(
+                                                "Не удалось переоткрыть трек после смены устройства: {e}"
+                                            ),
+                                            recoverable: true,
+                                        });
+                                    }
                                 }
                             }
                         }
@@ -525,6 +556,8 @@ fn run_control_loop(
                             current_playable = None;
                             active_track_id = None;
                             playing = false;
+                            shared.current_track_id.store(0, Ordering::Release);
+                            shared.position_ms.store(0, Ordering::Release);
                             set_state(TransportState::Stopped, &meta, &evt_tx);
                             let _ = evt_tx.send(AudioEvent::Error {
                                 message: format!("Не удалось открыть поток: {e}"),

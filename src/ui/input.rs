@@ -24,8 +24,46 @@ pub fn handle_event(app: &mut App, evt: Event) {
     }
 }
 
+/// Maps characters typed on a non-Latin (ЙЦУКЕН) layout back to the physical
+/// Latin key, so hotkeys keep working without switching the layout.
+/// Case is preserved for letters (needed to tell `s` from `Shift+S`);
+/// punctuation keys always map to their unshifted form.
+fn layout_char(c: char) -> char {
+    match c {
+        'й' => 'q', 'ц' => 'w', 'у' => 'e', 'к' => 'r', 'е' => 't', 'н' => 'y',
+        'г' => 'u', 'ш' => 'i', 'щ' => 'o', 'з' => 'p',
+        'ф' => 'a', 'ы' => 's', 'в' => 'd', 'а' => 'f', 'п' => 'g', 'р' => 'h',
+        'о' => 'j', 'л' => 'k', 'д' => 'l',
+        'я' => 'z', 'ч' => 'x', 'с' => 'c', 'м' => 'v', 'и' => 'b', 'т' => 'n',
+        'ь' => 'm',
+        'Й' => 'Q', 'Ц' => 'W', 'У' => 'E', 'К' => 'R', 'Е' => 'T', 'Н' => 'Y',
+        'Г' => 'U', 'Ш' => 'I', 'Щ' => 'O', 'З' => 'P',
+        'Ф' => 'A', 'Ы' => 'S', 'В' => 'D', 'А' => 'F', 'П' => 'G', 'Р' => 'H',
+        'О' => 'J', 'Л' => 'K', 'Д' => 'L',
+        'Я' => 'Z', 'Ч' => 'X', 'С' => 'C', 'М' => 'V', 'И' => 'B', 'Т' => 'N',
+        'Ь' => 'M',
+        'х' | 'Х' => '[',
+        'ъ' | 'Ъ' => ']',
+        'б' | 'Б' => ',',
+        'ю' | 'Ю' => '.',
+        'ж' | 'Ж' => ';',
+        'э' | 'Э' => '\'',
+        'ё' | 'Ё' => '`',
+        other => other,
+    }
+}
+
+/// Key code as if typed on a Latin layout — used for hotkey matching only.
+/// Text inputs (search box, folder path) must keep the raw code.
+fn hotkey(code: KeyCode) -> KeyCode {
+    match code {
+        KeyCode::Char(c) => KeyCode::Char(layout_char(c)),
+        other => other,
+    }
+}
+
 fn handle_key(app: &mut App, key: KeyEvent) {
-    if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
+    if key.modifiers.contains(KeyModifiers::CONTROL) && hotkey(key.code) == KeyCode::Char('c') {
         app.should_quit = true;
         return;
     }
@@ -73,7 +111,7 @@ fn handle_key(app: &mut App, key: KeyEvent) {
     }
 
     if app.show_settings {
-        match key.code {
+        match hotkey(key.code) {
             KeyCode::Esc | KeyCode::Char('o') | KeyCode::Char('O') | KeyCode::Char('q') => {
                 app.show_settings = false;
             }
@@ -105,7 +143,7 @@ fn handle_key(app: &mut App, key: KeyEvent) {
 
     if app.show_help {
         if matches!(
-            key.code,
+            hotkey(key.code),
             KeyCode::Esc | KeyCode::Char('?') | KeyCode::Char('q') | KeyCode::Char('Q')
         ) {
             app.show_help = false;
@@ -138,7 +176,7 @@ fn handle_key(app: &mut App, key: KeyEvent) {
         return;
     }
 
-    match key.code {
+    match hotkey(key.code) {
         KeyCode::Char('q') | KeyCode::Char('Q') => app.should_quit = true,
         KeyCode::Char('?') => app.show_help = !app.show_help,
         KeyCode::Char('o') | KeyCode::Char('O') => app.open_settings(),
