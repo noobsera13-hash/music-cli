@@ -115,7 +115,7 @@ pub fn spawn_library_scan(
             let mut scanned = 0usize;
             let mut errors = 0usize;
 
-            let mut stack: Vec<PathBuf> = roots.into_iter().rev().collect();
+            let mut stack: Vec<PathBuf> = roots.iter().rev().cloned().collect();
             while let Some(dir) = stack.pop() {
                 if cancel.load(Ordering::Relaxed) {
                     return;
@@ -188,7 +188,22 @@ pub fn spawn_library_scan(
                 let _ = tx.send(LibraryEvent::BatchAdded(batch));
             }
             if !all_tracks.is_empty() {
-                save_cache(&all_tracks);
+                // Keep cached entries that live outside the scanned roots, so switching the
+                // library folder does not wipe their metadata (and their DateAdded order).
+                let mut merged: Vec<TrackMeta> = cache
+                    .values()
+                    .filter(|t| match &t.source {
+                        TrackSource::Local(p) => {
+                            p.exists()
+                                && !roots.iter().any(|r| p.starts_with(r))
+                                && !all_tracks.iter().any(|n| n.id == t.id)
+                        }
+                        _ => false,
+                    })
+                    .cloned()
+                    .collect();
+                merged.extend(all_tracks.iter().cloned());
+                save_cache(&merged);
             }
             let _ = tx.send(LibraryEvent::ScanFinished {
                 total: all_tracks.len(),
@@ -264,14 +279,16 @@ pub fn inspect_file(path: &Path, cache: &HashMap<PathBuf, TrackMeta>) -> Option<
         }
     }
 
-    // Fallback: parse "Artist - Title" from filename if tags are missing
-    if title.is_empty() {
+    // Fallback: parse "Artist - Title" from filename for whichever field is missing
+    if title.is_empty() || artist.is_empty() {
         if let Some((a, t)) = file_name.split_once(" - ") {
             if artist.is_empty() {
                 artist = sanitize_text(a);
             }
-            title = sanitize_text(t);
-        } else {
+            if title.is_empty() {
+                title = sanitize_text(t);
+            }
+        } else if title.is_empty() {
             title = sanitize_text(&file_name);
         }
     }

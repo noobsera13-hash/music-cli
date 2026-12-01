@@ -52,6 +52,13 @@ cargo build --release --locked
 cp target/release/term-player ~/.local/bin/music
 ```
 
+### Зависимости (обе опциональные)
+
+- **`yt-dlp`** — для вкладки YouTube Music. Плеер умеет скачать его сам (`I`), либо возьмите с [github.com/yt-dlp/yt-dlp](https://github.com/yt-dlp/yt-dlp/releases); главное, чтобы бинарник был в `PATH` или рядом с плеером.
+- **`ffmpeg`** — только для обложек при скачивании (`--embed-thumbnail`) и для приведения DASH-контейнера к обычному m4a. Без него скачивание работает, но файл будет без картинки.
+
+Тексты песен берутся в таком порядке: `.lrc` рядом с аудиофайлом → встроенные теги (`USLT` / `LYRICS` / `©lyr`) → кэш → [lrclib.net](https://lrclib.net). Hotkeys работают и на русской раскладке — переключать язык не нужно.
+
 ## Возможности
 
 - **Hi-Res локальный звук из коробки (один бинарник):** FLAC, WAV, ALAC, MP3, OGG, Opus, AAC/M4A, sinc-ресемплинг (`rubato`), на Linux вывод через ALSA / PipeWire / PulseAudio (F32/F64/I32/I16/U16), на Windows — WASAPI Shared + событийный **WASAPI Exclusive** с выбором ЦАП (`O`).
