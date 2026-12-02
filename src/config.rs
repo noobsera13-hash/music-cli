@@ -35,6 +35,8 @@ pub struct AppConfig {
     pub favorite_stations: Vec<RadioStation>,
     #[serde(default)]
     pub ytm_save_session: bool,
+    #[serde(default)]
+    pub ym_token: Option<String>,
     #[serde(flatten)]
     extra: BTreeMap<String, serde_json::Value>,
 }
@@ -78,6 +80,7 @@ impl Default for AppConfig {
             output_mode: OutputMode::Shared,
             favorite_stations: Vec::new(),
             ytm_save_session: false,
+            ym_token: None,
             extra: BTreeMap::new(),
         }
     }
@@ -218,6 +221,7 @@ fn merge_config_changes(saved: &mut AppConfig, previous: &AppConfig, current: &A
         zen_hands,
         transition_particles,
         favorite_stations,
+        ym_token,
     );
     let current_output = (&current.audio_device, current.output_mode);
     let previous_output = (&previous.audio_device, previous.output_mode);

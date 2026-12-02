@@ -1,10 +1,12 @@
 pub mod local;
 mod transport;
+pub mod ym;
 pub mod ytm;
 pub mod ytm_account;
 
 use self::local::{LocalRow, LocalState};
 use self::transport::Transport;
+use self::ym::YmState;
 use self::ytm::YtmState;
 use crate::config::{
     AppConfig, LibraryOrigin, StartupLibrary, library_cache_path, load_config, normalize_roots,
@@ -27,6 +29,11 @@ use crate::core::types::{
 };
 use crate::core::ytm::model::{YtmCapabilities, YtmItem};
 use crate::core::ytm::worker::{CatalogRequest, CatalogResponse};
+use crate::core::ym::worker::{
+    LoginEvent as YmLoginEvent, SearchRequest as YmSearchRequest,
+    SearchResponse as YmSearchResponse, YmBackendRequest, YmBackendResponse,
+    YmResolveRequest, YmResolveResponse,
+};
 use crate::ui::hitboxes::HitboxRegistry;
 use crate::ui::settings::SettingsState;
 use crate::ui::text_input::TextField;
@@ -93,11 +100,21 @@ pub struct App {
     pub queue: QueueState,
     transport: Transport,
     pub ytm: YtmState,
+    pub ym: YmState,
     catalog_tx: Sender<CatalogRequest>,
     catalog_rx: Receiver<CatalogResponse>,
     resolve_tx: Sender<ResolveRequest>,
     prefetch_tx: Sender<ResolveRequest>,
     resolve_rx: Receiver<ResolveResponse>,
+    ym_search_tx: Sender<YmSearchRequest>,
+    ym_search_rx: Receiver<YmSearchResponse>,
+    ym_resolve_tx: Sender<YmResolveRequest>,
+    ym_prefetch_tx: Sender<YmResolveRequest>,
+    ym_resolve_rx: Receiver<YmResolveResponse>,
+    ym_login_tx: Sender<()>,
+    ym_login_rx: Receiver<YmLoginEvent>,
+    ym_backend_tx: Sender<YmBackendRequest>,
+    ym_backend_rx: Receiver<YmBackendResponse>,
     pending_stream_meta: Option<TrackMeta>,
 
     pub active_tab: SourceTab,
@@ -174,6 +191,11 @@ impl App {
         let (resolve_results, resolve_rx) = crossbeam_channel::bounded(16);
         let resolve_tx = spawn_resolver("ytm-resolve", resolve_results.clone());
         let prefetch_tx = spawn_resolver("ytm-prefetch", resolve_results);
+        let (ym_search_tx, ym_search_rx) = crate::core::ym::worker::spawn_search();
+        let (ym_resolve_tx, ym_resolve_rx) = crate::core::ym::worker::spawn_resolver("ym-resolve");
+        let (ym_prefetch_tx, _ym_prefetch_rx) = crate::core::ym::worker::spawn_resolver("ym-prefetch");
+        let (ym_login_tx, ym_login_rx) = crate::core::ym::worker::spawn_login();
+        let (ym_backend_tx, ym_backend_rx) = crate::core::ym::worker::spawn_backend();
         Self {
             saved_config: config.clone(),
             zen_hands: config.zen_hands,
@@ -208,11 +230,21 @@ impl App {
             queue: QueueState::default(),
             transport: Transport::default(),
             ytm: YtmState::default(),
+            ym: YmState::default(),
             catalog_tx,
             catalog_rx,
             resolve_tx,
             prefetch_tx,
             resolve_rx,
+            ym_search_tx,
+            ym_search_rx,
+            ym_resolve_tx,
+            ym_prefetch_tx,
+            ym_resolve_rx,
+            ym_login_tx,
+            ym_login_rx,
+            ym_backend_tx,
+            ym_backend_rx,
             pending_stream_meta: None,
             active_tab: SourceTab::Local,
             radio_search: TextField::default(),
@@ -255,6 +287,11 @@ impl App {
         app.catalog_tx = crossbeam_channel::bounded(1).0;
         app.resolve_tx = crossbeam_channel::bounded(1).0;
         app.prefetch_tx = crossbeam_channel::bounded(1).0;
+        app.ym_search_tx = crossbeam_channel::bounded(1).0;
+        app.ym_resolve_tx = crossbeam_channel::bounded(1).0;
+        app.ym_prefetch_tx = crossbeam_channel::bounded(1).0;
+        app.ym_login_tx = crossbeam_channel::bounded(1).0;
+        app.ym_backend_tx = crossbeam_channel::bounded(1).0;
         (app, commands, events)
     }
 
@@ -317,6 +354,18 @@ impl App {
         }
         while let Ok(response) = self.resolve_rx.try_recv() {
             self.handle_resolve(response);
+        }
+        while let Ok(response) = self.ym_search_rx.try_recv() {
+            self.handle_ym_search(response);
+        }
+        while let Ok(response) = self.ym_resolve_rx.try_recv() {
+            self.handle_ym_resolve(response);
+        }
+        while let Ok(event) = self.ym_login_rx.try_recv() {
+            self.handle_ym_login(event);
+        }
+        while let Ok(response) = self.ym_backend_rx.try_recv() {
+            self.handle_ym_backend(response);
         }
 
         // Downloads, helper installation and station discovery run on the auxiliary lane.
@@ -704,6 +753,7 @@ impl App {
         match self.active_tab {
             SourceTab::Local => self.local.search(),
             SourceTab::YouTube => &self.ytm.search,
+            SourceTab::Yandex => &self.ym.search,
             SourceTab::Radio => &self.radio_search,
         }
     }
@@ -712,6 +762,7 @@ impl App {
         match self.active_tab {
             SourceTab::Local => self.local.search_mut(),
             SourceTab::YouTube => &mut self.ytm.search,
+            SourceTab::Yandex => &mut self.ym.search,
             SourceTab::Radio => &mut self.radio_search,
         }
     }
@@ -724,6 +775,14 @@ impl App {
             self.ytm.expanded = false;
             self.show_split();
             self.start_ytm_browser();
+        }
+        if tab == SourceTab::Yandex {
+            self.show_split();
+            if self.config.ym_token.is_none() {
+                self.set_status(
+                    "Яндекс Музыка: без входа играет 30-секундный фрагмент · L — войти",
+                );
+            }
         }
         if tab == SourceTab::Radio && !self.radio_loaded_once && !self.radio_busy {
             self.radio_busy = true;
@@ -738,6 +797,7 @@ impl App {
         match self.active_tab {
             SourceTab::Local => self.play_selected(),
             SourceTab::YouTube => self.submit_ytm_search(),
+            SourceTab::Yandex => self.submit_ym_search(),
             SourceTab::Radio => {
                 let q = self.search_field().as_str().trim().to_string();
                 self.radio_busy = true;
@@ -752,6 +812,7 @@ impl App {
         match self.active_tab {
             SourceTab::Local => self.play_selected(),
             SourceTab::YouTube => self.ytm_activate(),
+            SourceTab::Yandex => self.play_ym_current_view(),
             SourceTab::Radio => {
                 if let Some(st) = self.radio_stations.get(self.radio_selected).cloned() {
                     let tid = hash_str(&format!("radio:{}", st.uuid));
@@ -970,6 +1031,7 @@ impl App {
         match self.active_tab {
             SourceTab::Local => self.move_selection(delta),
             SourceTab::YouTube => self.ytm_move_grid(0, delta),
+            SourceTab::Yandex => self.ym_move_selection(delta),
             SourceTab::Radio => {
                 if !self.radio_stations.is_empty() {
                     let max_i = self.radio_stations.len() - 1;
@@ -990,6 +1052,46 @@ impl App {
                 }
             }
             SourceTab::YouTube => {}
+            SourceTab::Yandex => {
+                use crate::core::ym::model::YmView;
+                match self.ym.view {
+                    YmView::Search => {
+                        let idx = self.ym.scroll + row;
+                        if idx < self.ym.results.len() {
+                            self.ym.selected = idx;
+                            self.play_ym_current_view();
+                        }
+                    }
+                    YmView::Wave => {
+                        let idx = self.ym.wave_scroll + row;
+                        if idx < self.ym.wave_tracks.len() {
+                            self.ym.wave_selected = idx;
+                            self.play_ym_current_view();
+                        }
+                    }
+                    YmView::Playlists => {
+                        let idx = self.ym.playlist_scroll + row;
+                        if idx < self.ym.playlists.len() {
+                            self.ym.playlist_selected = idx;
+                            self.ym_open_playlist(idx);
+                        }
+                    }
+                    YmView::PlaylistTracks => {
+                        let idx = self.ym.playlist_tracks_scroll + row;
+                        if idx < self.ym.playlist_tracks.len() {
+                            self.ym.playlist_tracks_selected = idx;
+                            self.play_ym_current_view();
+                        }
+                    }
+                    YmView::Likes => {
+                        let idx = self.ym.likes_scroll + row;
+                        if idx < self.ym.likes_tracks.len() {
+                            self.ym.likes_selected = idx;
+                            self.play_ym_current_view();
+                        }
+                    }
+                }
+            }
             SourceTab::Radio => {
                 let idx = self.radio_scroll + row;
                 if idx < self.radio_stations.len() {

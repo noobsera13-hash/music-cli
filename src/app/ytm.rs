@@ -592,6 +592,12 @@ impl App {
         if self.ytm.pending_mix.is_some() || self.queue.continuation.is_some() {
             self.ytm.mix_waiting_at_eof = true;
         }
+        // Яндекс волна — догружаем, если есть продолжение. Запоминаем, что
+        // трек кончился: когда партия придёт, сразу перейдём к следующему.
+        if self.queue.ym_continuation.is_some() && self.queue.is_mix {
+            self.ym.wave_waiting_at_eof = true;
+            self.prefetch_ym_wave();
+        }
     }
 
     pub(super) fn handle_catalog(&mut self, response: CatalogResponse) {

@@ -6,4 +6,5 @@ pub mod lyrics;
 pub mod queue;
 pub mod stream;
 pub mod types;
+pub mod ym;
 pub mod ytm;

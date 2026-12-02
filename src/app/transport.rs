@@ -6,6 +6,7 @@ use crate::core::stream::http_source::EXPIRED_URL;
 use crate::core::stream::youtube::{
     ResolveRequest, ResolveResponse, ResolvedSource, cached_resolved, invalidate_resolved,
 };
+use crate::core::ym::worker::{YmResolveRequest, YmResolveResponse};
 use crate::core::types::*;
 use std::time::{Duration, Instant};
 
@@ -126,7 +127,7 @@ impl App {
                 self.pending_stream_meta = Some(meta.as_ref().clone());
                 self.send_playable(&entry, playable, intent);
             }
-            QueueSource::Ytm(_) => {
+            QueueSource::Ytm(_) | QueueSource::Ym(_) => {
                 if let Some(resolved) = prepared {
                     self.open_resolved(&entry, resolved, intent);
                 } else {
@@ -135,6 +136,7 @@ impl App {
             }
         }
         self.prefetch_mix();
+        self.prefetch_ym_wave();
     }
 
     fn resolve_key(&mut self, entry_id: QueueEntryId) -> ResolveKey {
@@ -147,35 +149,57 @@ impl App {
     }
 
     fn resolve_current(&mut self, entry: &QueueEntry, intent: OpenIntent) {
-        let QueueSource::Ytm(item) = &entry.source else {
-            return;
-        };
-        let force_refresh = self.transport.retried;
-        if !force_refresh {
-            if self.ytm.account.session.cookies().is_none()
-                && let Some(resolved) = cached_resolved(&item.id)
-            {
-                self.transport.resolving = None;
-                self.open_resolved(entry, resolved, intent);
-                return;
+        match &entry.source {
+            QueueSource::Ytm(item) => {
+                let force_refresh = self.transport.retried;
+                if !force_refresh {
+                    if self.ytm.account.session.cookies().is_none()
+                        && let Some(resolved) = cached_resolved(&item.id)
+                    {
+                        self.transport.resolving = None;
+                        self.open_resolved(entry, resolved, intent);
+                        return;
+                    }
+                    self.set_status(format!("Загрузка потока: {}…", item.title));
+                }
+                let key = self.resolve_key(entry.id);
+                self.transport.active_open = None;
+                self.transport.resolving = Some((key, intent));
+                if self
+                    .resolve_tx
+                    .try_send(ResolveRequest {
+                        session: self.ytm.account.session.clone(),
+                        key,
+                        item: item.clone(),
+                        force_refresh,
+                    })
+                    .is_err()
+                {
+                    self.transport.resolving = None;
+                    self.playback_error("Resolver YouTube занят. Повтори запуск трека");
+                }
             }
-            self.set_status(format!("Загрузка потока: {}…", item.title));
-        }
-        let key = self.resolve_key(entry.id);
-        self.transport.active_open = None;
-        self.transport.resolving = Some((key, intent));
-        if self
-            .resolve_tx
-            .try_send(ResolveRequest {
-                session: self.ytm.account.session.clone(),
-                key,
-                item: item.clone(),
-                force_refresh,
-            })
-            .is_err()
-        {
-            self.transport.resolving = None;
-            self.playback_error("Resolver YouTube занят. Повтори запуск трека");
+            QueueSource::Ym(item) => {
+                if !self.transport.retried {
+                    self.set_status(format!("Загрузка потока: {}…", item.title));
+                }
+                let key = self.resolve_key(entry.id);
+                self.transport.active_open = None;
+                self.transport.resolving = Some((key, intent));
+                if self
+                    .ym_resolve_tx
+                    .try_send(YmResolveRequest {
+                        key,
+                        item: item.clone(),
+                        token: self.config.ym_token.clone(),
+                    })
+                    .is_err()
+                {
+                    self.transport.resolving = None;
+                    self.playback_error("Resolver Яндекс Музыки занят. Повтори запуск трека");
+                }
+            }
+            _ => {}
         }
     }
 
@@ -184,6 +208,7 @@ impl App {
             item,
             source,
             duration_ms,
+            album,
         } = resolved;
         let container = match &source {
             TrackSource::HttpVod { ext, .. } => ext.clone(),
@@ -195,7 +220,7 @@ impl App {
             file_name: item.title.clone(),
             title: item.title,
             artist: item.artist,
-            album: "YouTube Music".into(),
+            album,
             album_artist: None,
             track_number: None,
             disc_number: None,
@@ -217,7 +242,14 @@ impl App {
     }
 
     pub(super) fn handle_resolve(&mut self, response: ResolveResponse) {
-        let key = response.key;
+        self.accept_resolved(response.key, response.result);
+    }
+
+    pub(super) fn handle_ym_resolve(&mut self, response: YmResolveResponse) {
+        self.accept_resolved(response.key, response.result);
+    }
+
+    fn accept_resolved(&mut self, key: ResolveKey, result: Result<ResolvedSource, String>) {
         if key.queue_revision != self.queue.revision
             || key.session_generation != self.ytm.session_generation
         {
@@ -237,7 +269,7 @@ impl App {
                 return;
             };
             self.transport.resolving = None;
-            match response.result {
+            match result {
                 Ok(resolved) => self.open_resolved(&entry, resolved, intent),
                 Err(message) => self.playback_error(&message),
             }
@@ -249,7 +281,7 @@ impl App {
                 .and_then(|pos| self.queue.entry(pos))
                 .map(|entry| entry.id)
                 == Some(key.entry_id)
-                && let Ok(resolved) = response.result
+                && let Ok(resolved) = result
             {
                 self.transport.prefetched = Some((key, resolved, Instant::now()));
             }
@@ -258,6 +290,9 @@ impl App {
 
     fn playback_error(&mut self, message: &str) {
         self.ytm.playback_error = Some(message.into());
+        if self.active_tab == SourceTab::Yandex {
+            self.ym.error = Some(message.into());
+        }
         self.set_status(message);
     }
 
@@ -321,7 +356,8 @@ impl App {
             .queue
             .current()
             .filter(|entry| {
-                entry.track_id == track_id && matches!(entry.source, QueueSource::Ytm(_))
+                entry.track_id == track_id
+                    && matches!(entry.source, QueueSource::Ytm(_) | QueueSource::Ym(_))
             })
             .cloned()
         else {
@@ -397,6 +433,40 @@ impl App {
                         key,
                         item,
                         force_refresh: false,
+                    })
+                    .is_ok()
+                {
+                    self.transport.prefetch = Some(key);
+                }
+            }
+            Some(QueueEntry {
+                id,
+                source: QueueSource::Ym(item),
+                ..
+            }) => {
+                if self
+                    .transport
+                    .prefetch
+                    .is_some_and(|key| key.entry_id == id)
+                    || self
+                        .transport
+                        .prefetched
+                        .as_ref()
+                        .is_some_and(|(key, resolved, time)| {
+                            key.entry_id == id
+                                && time.elapsed() < PREFETCH_TTL
+                                && resolved.url_is_fresh()
+                        })
+                {
+                    return;
+                }
+                let key = self.resolve_key(id);
+                if self
+                    .ym_prefetch_tx
+                    .try_send(YmResolveRequest {
+                        key,
+                        item,
+                        token: self.config.ym_token.clone(),
                     })
                     .is_ok()
                 {
@@ -495,6 +565,10 @@ impl App {
         } else {
             self.queue.revision += 1;
             self.wait_for_mix();
+            // Если волна не догрузилась — останавливаем микс.
+            if self.queue.is_mix && self.queue.continuation.is_none() && self.queue.ym_continuation.is_none() {
+                self.queue.is_mix = false;
+            }
         }
     }
 
@@ -632,6 +706,7 @@ mod tests {
                     cover_url: None,
                 },
                 duration_ms: None,
+                album: "YouTube Music".into(),
             }),
         }
     }

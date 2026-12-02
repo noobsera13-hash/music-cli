@@ -1,4 +1,5 @@
 use crate::core::types::{RepeatMode, RequestId, TrackId, TrackMeta, YtTrackItem};
+use crate::core::ym::model::{YmContinuation, YmTrackItem};
 use crate::core::ytm::model::{BrowseTarget, Continuation};
 use rand::seq::SliceRandom;
 use std::hash::{Hash, Hasher};
@@ -10,6 +11,7 @@ pub struct QueueEntryId(u64);
 pub enum QueueSource {
     Local,
     Ytm(YtTrackItem),
+    Ym(YmTrackItem),
     Radio(Box<TrackMeta>),
 }
 
@@ -49,6 +51,7 @@ pub struct QueueState {
     last_id: u64,
     pub revision: u64,
     pub continuation: Option<RadioContinuation>,
+    pub ym_continuation: Option<YmContinuation>,
     pub is_mix: bool,
 }
 
@@ -57,6 +60,7 @@ impl QueueState {
         self.entries.clear();
         self.position = (start < entries.len()).then_some(start);
         self.continuation = None;
+        self.ym_continuation = None;
         self.append(entries);
         self.reshuffle(shuffle);
     }
@@ -162,6 +166,12 @@ impl QueueState {
 pub fn ytm_track_id(video_id: &str) -> TrackId {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     ("ytm", video_id).hash(&mut hasher);
+    hasher.finish()
+}
+
+pub fn ym_track_id(track_id: u64) -> TrackId {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    ("ym", track_id).hash(&mut hasher);
     hasher.finish()
 }
 

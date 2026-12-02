@@ -213,6 +213,7 @@ pub struct ResolvedSource {
     pub item: YtTrackItem,
     pub source: TrackSource,
     pub duration_ms: Option<u64>,
+    pub album: String,
 }
 
 const CACHE_CAPACITY: usize = 256;
@@ -433,6 +434,7 @@ fn yt_resolve(
             },
             duration_ms: item.duration_ms,
             item,
+            album: "YouTube Music".into(),
         };
         // After a rejected URL, verify the replacement before giving it the last retry.
         if resolved.url_is_fresh()
@@ -539,6 +541,7 @@ fn yt_resolve(
             cover_url,
         },
         duration_ms,
+        album: "YouTube Music".into(),
     })
 }
 
@@ -642,6 +645,7 @@ mod tests {
                 cover_url: None,
             },
             duration_ms: None,
+            album: "YouTube Music".into(),
         }
     }
 

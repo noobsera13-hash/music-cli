@@ -184,6 +184,18 @@ fn handle_key(app: &mut App, key: KeyEvent) {
         return;
     }
 
+    if app.active_tab == SourceTab::Yandex
+        && app.view_mode == PlayerView::Split
+    {
+        match code {
+            KeyCode::F(1) => { app.ym_switch_view(crate::core::ym::model::YmView::Search); return; }
+            KeyCode::F(2) => { app.ym_switch_view(crate::core::ym::model::YmView::Wave); return; }
+            KeyCode::F(3) => { app.ym_switch_view(crate::core::ym::model::YmView::Playlists); return; }
+            KeyCode::F(4) => { app.ym_switch_view(crate::core::ym::model::YmView::Likes); return; }
+            _ => {}
+        }
+    }
+
     match code {
         KeyCode::Char('q') | KeyCode::Char('Q') => app.should_quit = true,
         KeyCode::Char('?' | ',') => {
@@ -207,7 +219,18 @@ fn handle_key(app: &mut App, key: KeyEvent) {
         KeyCode::Char(' ') => app.toggle_pause(),
         KeyCode::Enter => {
             if app.view_mode == PlayerView::Split {
-                app.play_current_tab_selection();
+                match app.active_tab {
+                    SourceTab::Yandex => {
+                        use crate::core::ym::model::YmView;
+                        match app.ym.view {
+                            YmView::Playlists if !app.ym.playlists.is_empty() => {
+                                app.ym_open_playlist(app.ym.playlist_selected);
+                            }
+                            _ => app.play_ym_current_view(),
+                        }
+                    }
+                    _ => app.play_current_tab_selection(),
+                }
             }
         }
         KeyCode::Backspace => {
@@ -215,6 +238,7 @@ fn handle_key(app: &mut App, key: KeyEvent) {
                 match app.active_tab {
                     SourceTab::Local => app.go_up_local(),
                     SourceTab::YouTube => app.ytm_back(),
+                    SourceTab::Yandex => app.ym_back(),
                     SourceTab::Radio => {}
                 }
             }
@@ -240,6 +264,16 @@ fn handle_key(app: &mut App, key: KeyEvent) {
             match app.active_tab {
                 SourceTab::Local => app.selected_idx = 0,
                 SourceTab::YouTube => app.ytm_move_card(app.ytm.current.shelf, isize::MIN),
+                SourceTab::Yandex => {
+                    use crate::core::ym::model::YmView;
+                    match app.ym.view {
+                        YmView::Search => app.ym.selected = 0,
+                        YmView::Playlists => app.ym.playlist_selected = 0,
+                        YmView::PlaylistTracks => app.ym.playlist_tracks_selected = 0,
+                        YmView::Likes => app.ym.likes_selected = 0,
+                        YmView::Wave => app.ym.wave_selected = 0,
+                    }
+                }
                 SourceTab::Radio => app.radio_selected = 0,
             }
         }
@@ -250,6 +284,27 @@ fn handle_key(app: &mut App, key: KeyEvent) {
                     app.selected_idx = app.local_rows.len() - 1;
                 }
                 SourceTab::YouTube => app.ytm_move_card(app.ytm.current.shelf, isize::MAX),
+                SourceTab::Yandex => {
+                    use crate::core::ym::model::YmView;
+                    match app.ym.view {
+                        YmView::Search if !app.ym.results.is_empty() => {
+                            app.ym.selected = app.ym.results.len() - 1;
+                        }
+                        YmView::Playlists if !app.ym.playlists.is_empty() => {
+                            app.ym.playlist_selected = app.ym.playlists.len() - 1;
+                        }
+                        YmView::PlaylistTracks if !app.ym.playlist_tracks.is_empty() => {
+                            app.ym.playlist_tracks_selected = app.ym.playlist_tracks.len() - 1;
+                        }
+                        YmView::Likes if !app.ym.likes_tracks.is_empty() => {
+                            app.ym.likes_selected = app.ym.likes_tracks.len() - 1;
+                        }
+                        YmView::Wave if !app.ym.wave_tracks.is_empty() => {
+                            app.ym.wave_selected = app.ym.wave_tracks.len() - 1;
+                        }
+                        _ => {}
+                    }
+                }
                 SourceTab::Radio if !app.radio_stations.is_empty() => {
                     app.radio_selected = app.radio_stations.len() - 1;
                 }
@@ -301,6 +356,12 @@ fn handle_key(app: &mut App, key: KeyEvent) {
         KeyCode::Char('1') => app.switch_tab(SourceTab::Local),
         KeyCode::Char('2') => app.switch_tab(SourceTab::YouTube),
         KeyCode::Char('3') => app.switch_tab(SourceTab::Radio),
+        KeyCode::Char('4') => app.switch_tab(SourceTab::Yandex),
+        KeyCode::Char('l' | 'L')
+            if app.active_tab == SourceTab::Yandex && app.view_mode == PlayerView::Split =>
+        {
+            app.ym_start_login()
+        }
         _ => {}
     }
 }

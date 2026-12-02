@@ -118,6 +118,7 @@ fn draw_source_header(frame: &mut Frame, app: &mut App, area: Rect) {
         (SourceTab::Local, "1 локальные", 0),
         (SourceTab::YouTube, "2 youtube", 14),
         (SourceTab::Radio, "3 радио", 26),
+        (SourceTab::Yandex, "4 яндекс", 36),
     ];
     for (tab, label, offset) in tabs {
         let rect = Rect::new(
@@ -147,6 +148,8 @@ fn draw_source_header(frame: &mut Frame, app: &mut App, area: Rect) {
             "Загрузка…".into()
         }
         SourceTab::YouTube => app.ytm.current.grid_len().to_string(),
+        SourceTab::Yandex if app.ym.busy => "Загрузка…".into(),
+        SourceTab::Yandex => app.ym.results.len().to_string(),
         SourceTab::Radio if app.radio_busy => "Загрузка…".into(),
         SourceTab::Radio => app.radio_stations.len().to_string(),
     };
@@ -238,7 +241,7 @@ fn draw_help_overlay(frame: &mut Frame, area: Rect, tab: SourceTab) {
         if tab == SourceTab::YouTube {
             Line::from("  F1–F4  Главная / Навигатор / Библиотека / Лайки")
         } else {
-            Line::from("  1 / 2 / 3         локальные / youtube / радио")
+            Line::from("  1 / 2 / 3 / 4     локальные / youtube / радио / яндекс")
         },
         Line::from("  enter / 2×клик    воспроизвести выбранный трек"),
         Line::from("  space             пауза / продолжить"),
@@ -254,6 +257,11 @@ fn draw_help_overlay(frame: &mut Frame, area: Rect, tab: SourceTab) {
         Line::from("  v / g / e         обложка · ASCII/Pixel/HD · визуализатор"),
         Line::from("  h / р              руки в Zen с обложкой по центру"),
         Line::from("  d / b / i         скачать с youtube / ★ радио / установить yt-dlp"),
+        if tab == SourceTab::Yandex {
+            Line::from("  L                 вход в Яндекс Музыку (полные треки)")
+        } else {
+            Line::from("")
+        },
         #[cfg(windows)]
         Line::from("  o                 настройки (выбор ЦАП / WASAPI Shared & Exclusive)"),
         #[cfg(not(windows))]

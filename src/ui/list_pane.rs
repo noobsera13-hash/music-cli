@@ -1,6 +1,7 @@
 use crate::app::App;
 use crate::app::local::{EntryStatus, LocalLocation, LocalRowKey, LocalView};
 use crate::core::types::{SourceTab, format_time_ms};
+use crate::core::ym::model::YmTrackItem;
 use crate::ui::hitboxes::HitAction;
 use crate::ui::icons::fit_cells;
 use ratatui::Frame;
@@ -35,6 +36,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
     match app.active_tab {
         SourceTab::Local => draw_local(frame, app, chunks[2]),
         SourceTab::YouTube => unreachable!(),
+        SourceTab::Yandex => draw_ym_list(frame, app, chunks[2]),
         SourceTab::Radio => draw_radio_list(frame, app, chunks[2]),
     }
 }
@@ -47,6 +49,7 @@ fn draw_search_and_sort(frame: &mut Frame, app: &mut App, area: Rect) {
             app.config.sort_dir.arrow()
         ),
         SourceTab::YouTube => unreachable!(),
+        SourceTab::Yandex => "enter: играть · F1:поиск F2:волна F3:плейлисты F4:лайки · back:назад".to_string(),
         SourceTab::Radio => "enter: играть · b: ★".to_string(),
     };
     let right_w = right_hint.width() as u16 + 1;
@@ -64,6 +67,7 @@ fn draw_search_and_sort(frame: &mut Frame, app: &mut App, area: Rect) {
     let placeholder = match app.active_tab {
         SourceTab::Local => "/ поиск в списке...",
         SourceTab::YouTube => "/ поиск youtube или ссылка + enter...",
+        SourceTab::Yandex => "/ поиск в Яндекс Музыке + enter...",
         SourceTab::Radio => "/ поиск радио (жанр / url) + enter...",
     };
 
@@ -435,6 +439,241 @@ fn draw_radio_list(frame: &mut Frame, app: &mut App, area: Rect) {
         ..area
     };
     app.hitboxes.add(hit_area, HitAction::TrackList);
+    let mut state = ListState::default();
+    frame.render_stateful_widget(List::new(items), area, &mut state);
+}
+
+fn draw_ym_list(frame: &mut Frame, app: &mut App, area: Rect) {
+    // Фиксированный баннер со входом, если ждём.
+    let area = if let Some(login) = &app.ym.login {
+        let [banner, rest] =
+            Layout::vertical([Constraint::Length(2), Constraint::Min(1)]).areas(area);
+        frame.render_widget(
+            Paragraph::new(vec![
+                Line::from(Span::styled(
+                    format!("Вход в Яндекс Музыку: код {}", login.user_code),
+                    Style::default()
+                        .fg(Color::Rgb(255, 125, 139))
+                        .add_modifier(Modifier::BOLD),
+                )),
+                Line::from(Span::styled(
+                    format!("Открой в браузере: {}", login.verification_url),
+                    Style::default().fg(Color::Rgb(190, 198, 212)),
+                )),
+            ]),
+            banner,
+        );
+        rest
+    } else {
+        area
+    };
+
+    use crate::core::ym::model::YmView;
+    let view = app.ym.view;
+    match view {
+        YmView::Search => draw_ym_search_view(frame, app, area),
+        YmView::Wave => draw_ym_wave_view(frame, app, area),
+        YmView::Playlists | YmView::PlaylistTracks => draw_ym_playlists_view(frame, app, area),
+        YmView::Likes => draw_ym_likes_view(frame, app, area),
+    }
+}
+
+fn draw_ym_search_view(frame: &mut Frame, app: &mut App, area: Rect) {
+    let (tracks, mut scroll) = (app.ym.results.as_slice(), app.ym.scroll);
+    if tracks.is_empty() {
+        let signed_in = app.config.ym_token.is_some();
+        let mut lines = vec![Line::from("")];
+        let msg = if app.ym.busy {
+            "ищу в Яндекс Музыке...".to_string()
+        } else if let Some(error) = &app.ym.error {
+            error.clone()
+        } else if !signed_in {
+            "нажми / чтобы искать; L — вход в аккаунт; F2 — волна; F3 — плейлисты; F4 — лайки"
+                .to_string()
+        } else {
+            "нажми / и введи название трека или исполнителя; F2 — волна; F3 — плейлисты; F4 — лайки"
+                .to_string()
+        };
+        lines.push(Line::from(Span::styled(
+            msg,
+            Style::default().fg(Color::Rgb(110, 118, 134)),
+        )));
+        frame.render_widget(Paragraph::new(lines), area);
+        return;
+    }
+    draw_ym_track_list(frame, area, tracks, app.ym.selected, &mut scroll);
+    app.ym.scroll = scroll;
+}
+
+fn draw_ym_wave_view(frame: &mut Frame, app: &mut App, area: Rect) {
+    let (tracks, mut scroll) = (app.ym.wave_tracks.as_slice(), app.ym.wave_scroll);
+    if tracks.is_empty() {
+        let msg = if app.ym.pending_backend {
+            "загружаю Мою волну..."
+        } else if app.config.ym_token.is_none() {
+            "для Моей волны нужен вход, нажми L"
+        } else {
+            "Моя волна пуста — нажми Enter, чтобы начать"
+        };
+        frame.render_widget(
+            Paragraph::new(vec![Line::from(""), Line::from(Span::styled(
+                msg,
+                Style::default().fg(Color::Rgb(110, 118, 134)),
+            ))]),
+            area,
+        );
+        return;
+    }
+    draw_ym_track_list(frame, area, tracks, app.ym.wave_selected, &mut scroll);
+    app.ym.wave_scroll = scroll;
+}
+
+fn draw_ym_playlists_view(frame: &mut Frame, app: &mut App, area: Rect) {
+    use crate::core::ym::model::YmView;
+    if app.ym.view == YmView::PlaylistTracks {
+        // Показываем треки открытого плейлиста.
+        let (tracks, mut scroll) = (app.ym.playlist_tracks.as_slice(), app.ym.playlist_tracks_scroll);
+        if tracks.is_empty() {
+            let msg = if app.ym.pending_backend {
+                "загружаю плейлист..."
+            } else {
+                "плейлист пуст"
+            };
+            frame.render_widget(
+                Paragraph::new(vec![Line::from(""), Line::from(Span::styled(
+                    msg,
+                    Style::default().fg(Color::Rgb(110, 118, 134)),
+                ))]),
+                area,
+            );
+            return;
+        }
+        draw_ym_track_list(frame, area, tracks, app.ym.playlist_tracks_selected, &mut scroll);
+        app.ym.playlist_tracks_scroll = scroll;
+        return;
+    }
+
+    // Список плейлистов.
+    if app.ym.playlists.is_empty() {
+        let msg = if app.ym.pending_backend {
+            "загружаю плейлисты..."
+        } else {
+            "плейлистов нет"
+        };
+        frame.render_widget(
+            Paragraph::new(vec![Line::from(""), Line::from(Span::styled(
+                msg,
+                Style::default().fg(Color::Rgb(110, 118, 134)),
+            ))]),
+            area,
+        );
+        return;
+    }
+
+    let visible_h = area.height as usize;
+    if visible_h > 0 {
+        if app.ym.playlist_selected < app.ym.playlist_scroll {
+            app.ym.playlist_scroll = app.ym.playlist_selected;
+        } else if app.ym.playlist_selected >= app.ym.playlist_scroll + visible_h {
+            app.ym.playlist_scroll = app.ym.playlist_selected + 1 - visible_h;
+        }
+    }
+
+    let items: Vec<ListItem> = app
+        .ym
+        .playlists
+        .iter()
+        .skip(app.ym.playlist_scroll)
+        .take(visible_h.max(1))
+        .enumerate()
+        .map(|(off, pl)| {
+            let abs = app.ym.playlist_scroll + off;
+            let is_sel = abs == app.ym.playlist_selected;
+            let prefix = if is_sel { "> " } else { "  " };
+            let label = format!("{}{}  ({} треков)", prefix, pl.title, pl.track_count);
+            let style = if is_sel {
+                Style::default().fg(Color::Rgb(255, 125, 139))
+            } else {
+                Style::default()
+            };
+            ListItem::new(label).style(style)
+        })
+        .collect();
+    let hit_area = Rect {
+        height: area.height.min(items.len() as u16),
+        ..area
+    };
+    let mut state = ListState::default();
+    frame.render_stateful_widget(List::new(items), area, &mut state);
+    app.hitboxes.add(hit_area, HitAction::TrackList);
+}
+
+fn draw_ym_likes_view(frame: &mut Frame, app: &mut App, area: Rect) {
+    let (tracks, mut scroll) = (app.ym.likes_tracks.as_slice(), app.ym.likes_scroll);
+    if tracks.is_empty() {
+        let msg = if app.ym.pending_backend {
+            "загружаю лайки..."
+        } else if app.config.ym_token.is_none() {
+            "для лайков нужен вход, нажми L"
+        } else {
+            "лайков нет"
+        };
+        frame.render_widget(
+            Paragraph::new(vec![Line::from(""), Line::from(Span::styled(
+                msg,
+                Style::default().fg(Color::Rgb(110, 118, 134)),
+            ))]),
+            area,
+        );
+        return;
+    }
+    draw_ym_track_list(frame, area, tracks, app.ym.likes_selected, &mut scroll);
+    app.ym.likes_scroll = scroll;
+}
+
+/// Общий рендер списка треков (поиск, волна, плейлист, лайки).
+fn draw_ym_track_list(
+    frame: &mut Frame, area: Rect,
+    tracks: &[YmTrackItem],
+    selected: usize,
+    scroll: &mut usize,
+) {
+    let visible_h = area.height as usize;
+    if visible_h > 0 {
+        if selected < *scroll {
+            *scroll = selected;
+        } else if selected >= *scroll + visible_h {
+            *scroll = selected + 1 - visible_h;
+        }
+    }
+
+    let total_w = area.width as usize;
+    let items: Vec<ListItem> = tracks
+        .iter()
+        .skip(*scroll)
+        .take(visible_h.max(1))
+        .enumerate()
+        .map(|(off, track)| {
+            let abs = *scroll + off;
+            let is_sel = abs == selected;
+            let prefix = if is_sel { "> " } else { "  " };
+            let label = format!("{} — {}", track.title, track.artist);
+            let right = track
+                .duration_ms
+                .map(format_time_ms)
+                .map(|time| format!("  {time} "))
+                .unwrap_or_default();
+            let left_budget = total_w.saturating_sub(right.width() + 2);
+            let clipped = fit_cells(&label, left_budget as u16).to_string();
+            let row = format!("{clipped}{right}");
+            let style = if is_sel {
+                Style::default().fg(Color::Rgb(255, 125, 139))
+            } else {
+                Style::default()
+            };
+            ListItem::new(format!("{prefix}{row}")).style(style)
+        })
+        .collect();
     let mut state = ListState::default();
     frame.render_stateful_widget(List::new(items), area, &mut state);
 }

@@ -386,6 +386,7 @@ pub enum SourceTab {
     #[default]
     Local,
     YouTube,
+    Yandex,
     Radio,
 }
 
