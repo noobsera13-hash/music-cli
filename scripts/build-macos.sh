@@ -67,6 +67,12 @@ if ! command -v cargo >/dev/null 2>&1; then
     exit 1
 fi
 
+if ! CARGO_VERSION="$(cargo --version 2>&1)"; then
+    echo "cargo is installed but not usable: $CARGO_VERSION" >&2
+    echo "If you use rustup, pick a toolchain: rustup default stable" >&2
+    exit 1
+fi
+
 cd "$ROOT"
 
 if [ "$TARGET" != "$HOST_TARGET" ]; then
@@ -81,7 +87,7 @@ if [ "$TARGET" != "$HOST_TARGET" ]; then
     fi
 fi
 
-echo "Building term-player ($TARGET) with $(cargo --version) ..." >&2
+echo "Building term-player ($TARGET) with $CARGO_VERSION ..." >&2
 cargo build --release --locked --target "$TARGET"
 
 BIN="$ROOT/target/$TARGET/release/term-player"

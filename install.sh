@@ -62,7 +62,7 @@ fetch() {
     fi
 }
 
-if fetch "$DOWNLOAD_URL" "$TMP_FILE" && [ -s "$TMP_FILE" ]; then
+if fetch "$DOWNLOAD_URL" "$TMP_FILE" 2>/dev/null && [ -s "$TMP_FILE" ]; then
     chmod +x "$TMP_FILE"
     mv -f "$TMP_FILE" "$BIN_PATH"
 else
