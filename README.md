@@ -1,6 +1,6 @@
 # music-cli
 
-Быстрый портативный Hi-Res аудиоплеер для терминала (Windows и Linux) на Rust (`ratatui` + `symphonia` + `cpal` / `wasapi` + `rustfft`).
+Быстрый портативный Hi-Res аудиоплеер для терминала (Windows, Linux и macOS) на Rust (`ratatui` + `symphonia` + `cpal` / `wasapi` + `rustfft`).
 
 ![music-cli demo](assets/demo.gif)
 
@@ -32,6 +32,22 @@ irm https://raw.githubusercontent.com/noobsera13-hash/music-cli/main/install.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/noobsera13-hash/music-cli/main/install.ps1 | iex"
 ```
 
+### macOS (Apple Silicon и Intel)
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/noobsera13-hash/music-cli/main/install.sh | sh
+```
+
+Скрипт сначала пробует взять готовый бинарь из релиза (`music-macos-arm64` / `music-macos-x86_64`), а если его там нет — собирает плеер из исходников. Для сборки нужны только Command Line Tools от Xcode и Rust:
+
+```sh
+xcode-select --install
+curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal
+. "$HOME/.cargo/env"
+```
+
+Звук на macOS идёт через CoreAudio (`cpal`), отдельных библиотек вроде ALSA не требуется. Обложки в HD-режиме лучше всего показывают Kitty, iTerm2 и любой Sixel-терминал; в остальных плеер автоматически переходит на Pixel.
+
 После установки открывай любой терминал и пиши:
 
 ```sh
@@ -56,9 +72,33 @@ cargo build --release --locked
 cp target/release/term-player ~/.local/bin/music
 ```
 
+### Сборка из исходников на macOS
+
+Нужны `rust` (`cargo`) и Command Line Tools от Xcode — из них берутся компилятор, линкер и SDK для CoreAudio:
+
+```sh
+xcode-select --install
+```
+
+Дальше одной командой: скрипт сам проверит окружение, соберёт бинарь под текущую архитектуру и положит его в `~/.local/bin/music`:
+
+```sh
+./scripts/build-macos.sh
+```
+
+Полезные варианты:
+
+```sh
+BIN_DIR=/usr/local/bin ./scripts/build-macos.sh   # установить в другой каталог
+./scripts/build-macos.sh --no-install             # только собрать
+CARGO_TARGET=x86_64-apple-darwin ./scripts/build-macos.sh   # Intel-бинарь на Apple Silicon
+```
+
+Готовые сборки под обе архитектуры собирает CI (`.github/workflows/build.yml`, джоба `build-macos`) и прикладывает к релизам.
+
 ## Возможности
 
-- **Hi-Res локальный звук из коробки (один бинарник):** FLAC, WAV, ALAC, MP3, OGG, Opus, AAC/M4A, sinc-ресемплинг (`rubato`), на Linux вывод через ALSA / PipeWire / PulseAudio (F32/F64/I32/I16/U16), на Windows — WASAPI Shared + событийный **WASAPI Exclusive** с выбором ЦАП (`O`).
+- **Hi-Res локальный звук из коробки (один бинарник):** FLAC, WAV, ALAC, MP3, OGG, Opus, AAC/M4A, sinc-ресемплинг (`rubato`), на Linux вывод через ALSA / PipeWire / PulseAudio (F32/F64/I32/I16/U16), на macOS — CoreAudio, на Windows — WASAPI Shared + событийный **WASAPI Exclusive** с выбором ЦАП (`O`).
 - **Обложки и визуализация:** `ASCII` (цветные символы), `Pixel` (`▀`) и `HD` (графика Kitty, Sixel или iTerm2 с переходом на Pixel, если терминал её не поддерживает). Режимы `диск` / `3d ось` / `статика` (`V`), анимация сборки частицами, FFT-визуализатор (Вокруг обложки → Столбики → Выкл, клавиша `E`). В режимах «статика» и «3d ось» спектр обрамляет обложку сплошными полосами с градиентом.
 - **Вид плеера (`Tab` / `F`):** Split → Обложка + караоке → Обложка | текст → Чистая обложка → Split. Караоке поддерживает подсветку активного слова (`.lrc`, встроенные теги, автопоиск `lrclib.net` + кэш).
 - **Стриминг:**
