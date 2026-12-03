@@ -55,10 +55,37 @@ jobs:
           name: music-windows-x86_64
           path: release-assets/music.exe
 
+  build-macos:
+    name: macOS (arm64 + Intel)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - name: Run tests
+        run: cargo test --locked
+      - name: Build Apple Silicon binary
+        run: cargo build --release --locked --target aarch64-apple-darwin
+      - name: Build Intel binary (cross-compiled on the ARM runner)
+        run: cargo build --release --locked --target x86_64-apple-darwin
+      - name: Prepare artifacts
+        run: |
+          mkdir -p release-assets
+          cp target/aarch64-apple-darwin/release/term-player release-assets/music-macos-arm64
+          cp target/x86_64-apple-darwin/release/term-player release-assets/music-macos-x86_64
+          chmod +x release-assets/music-macos-arm64 release-assets/music-macos-x86_64
+          file release-assets/music-macos-arm64 release-assets/music-macos-x86_64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: music-macos
+          path: release-assets/music-macos-*
+
   release:
     name: Publish GitHub Release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [build-linux-x64, build-windows-x64]
+    needs: [build-linux-x64, build-windows-x64, build-macos]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -72,3 +99,5 @@ jobs:
           files: |
             artifacts/music-linux-x86_64
             artifacts/music.exe
+            artifacts/music-macos-arm64
+            artifacts/music-macos-x86_64
