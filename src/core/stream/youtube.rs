@@ -434,6 +434,19 @@ fn yt_resolve(
     updated.duration_ms = duration_ms;
     updated.thumbnail = cover_url.clone();
 
+    wait_for_stream_ready_with_delays(
+        stream_url,
+        &headers,
+        session,
+        &[
+            Duration::from_millis(1500),
+            Duration::from_millis(1500),
+            Duration::from_millis(1000),
+            Duration::from_millis(1500),
+            Duration::from_millis(1500),
+        ],
+    )?;
+
     Ok(ResolvedSource {
         item: updated,
         source: TrackSource::HttpVod {
@@ -445,6 +458,65 @@ fn yt_resolve(
         duration_ms,
         fetched_at: Instant::now(),
     })
+}
+
+fn probe_stream_status(
+    agent: &ureq::Agent,
+    url: &str,
+    headers: &[(String, String)],
+) -> Option<u16> {
+    let mut req = agent
+        .get(url)
+        .header("Accept-Encoding", "identity")
+        .header("Range", "bytes=0-0");
+    for (key, value) in headers {
+        if !key.eq_ignore_ascii_case("accept-encoding") && !key.eq_ignore_ascii_case("range") {
+            req = req.header(key.as_str(), value.as_str());
+        }
+    }
+    req.config()
+        .http_status_as_error(false)
+        .build()
+        .call()
+        .ok()
+        .map(|resp| resp.status().as_u16())
+}
+
+fn sleep_while_active(duration: Duration, session: &Session) -> Result<(), String> {
+    let deadline = std::time::Instant::now() + duration;
+    while std::time::Instant::now() < deadline {
+        if !session.active() {
+            return Err("Сессия YouTube завершена".into());
+        }
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        std::thread::sleep(remaining.min(Duration::from_millis(100)));
+    }
+    if !session.active() {
+        return Err("Сессия YouTube завершена".into());
+    }
+    Ok(())
+}
+
+/// YouTube TVHTML5 stream URLs initially return 403 until a short activation delay elapses.
+fn wait_for_stream_ready_with_delays(
+    url: &str,
+    headers: &[(String, String)],
+    session: &Session,
+    delays: &[Duration],
+) -> Result<(), String> {
+    let agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(6)))
+        .build()
+        .new_agent();
+    for delay in std::iter::once(&Duration::ZERO).chain(delays.iter()) {
+        if !delay.is_zero() {
+            sleep_while_active(*delay, session)?;
+        }
+        if probe_stream_status(&agent, url, headers) != Some(403) {
+            return Ok(());
+        }
+    }
+    Ok(())
 }
 
 fn yt_download(
@@ -692,5 +764,40 @@ mod tests {
         cache.insert(&fresh, now);
         cache.invalidate(id, &old.source);
         assert_eq!(cache.get(id, now).unwrap().source, fresh.source);
+    }
+
+    #[test]
+    fn wait_for_stream_ready_retries_initial_403_until_ready() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let worker = std::thread::spawn(move || {
+            for index in 0..3 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 1024];
+                let n = stream.read(&mut buf).unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+                assert!(req.contains("range: bytes=0-0"));
+                let status = if index < 2 {
+                    "403 Forbidden"
+                } else {
+                    "206 Partial Content"
+                };
+                let resp =
+                    format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                stream.write_all(resp.as_bytes()).unwrap();
+            }
+        });
+        let session = Session::default();
+        wait_for_stream_ready_with_delays(
+            &format!("http://{addr}/audio"),
+            &[],
+            &session,
+            &[Duration::from_millis(10), Duration::from_millis(10)],
+        )
+        .unwrap();
+        worker.join().unwrap();
     }
 }
