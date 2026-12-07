@@ -161,6 +161,7 @@ impl App {
         let Some(entry) = self.queue.current().cloned() else {
             return;
         };
+        self.save_played(&entry.source);
         self.pending_stream_meta = None;
         let intent = OpenIntent {
             autoplay: true,
@@ -210,6 +211,27 @@ impl App {
             }
         }
         self.prefetch_mix();
+    }
+
+    fn save_played(&self, source: &QueueSource) {
+        use crate::core::autosave::SaveJob;
+        if !self.config.auto_save_played {
+            return;
+        }
+        let root = self.save_root();
+        let job = match source {
+            QueueSource::Ytm(item) => SaveJob::PlayedYtm {
+                item: item.clone(),
+                session: self.ytm.account.session.clone(),
+                root,
+            },
+            QueueSource::SoundCloud(item) => SaveJob::PlayedSc {
+                item: item.clone(),
+                root,
+            },
+            _ => return,
+        };
+        let _ = self.savers.played.send(job);
     }
 
     fn queued_local<'a>(&'a self, entry: &'a QueueEntry) -> Option<&'a TrackMeta> {

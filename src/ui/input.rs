@@ -524,6 +524,9 @@ fn handle_key(app: &mut App, key: KeyEvent) {
         {
             app.ytm_start_mix()
         }
+        KeyCode::Char('d' | 'D') if app.active_tab == SourceTab::SoundCloud => {
+            app.sync_soundcloud()
+        }
         KeyCode::Char('d' | 'D') => {
             app.download_selected_yt(key.modifiers.contains(KeyModifiers::SHIFT))
         }

@@ -52,7 +52,7 @@ fn draw_search_and_sort(frame: &mut Frame, app: &mut App, area: Rect) {
         SourceTab::YouTube => unreachable!(),
         SourceTab::Radio => "enter: играть · b: ★".to_string(),
         SourceTab::Yandex => "L: вход · F1-F4 · enter".to_string(),
-        SourceTab::SoundCloud => "L: вход · F1-F3 · enter".to_string(),
+        SourceTab::SoundCloud => "L: вход · F1-F3 · D: скачать всё · enter".to_string(),
         SourceTab::Spotify => "L: вход · F1-F3 · enter".to_string(),
         SourceTab::Vk => "L: вход · F1-F3 · enter".to_string(),
     };
