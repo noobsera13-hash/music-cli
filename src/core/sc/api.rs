@@ -572,6 +572,7 @@ impl ScApi {
             self.cache_dir
                 .join(format!("sc-{}.{}", sanitize_id(&item.id), candidate.ext));
         if fs::symlink_metadata(&final_path).is_ok_and(|meta| meta.is_file() && meta.len() > 1024) {
+            super::save::ensure_unfragmented(&final_path);
             return Ok(final_path);
         }
 
@@ -608,6 +609,8 @@ impl ScApi {
             let _ = fs::remove_file(&tmp_path);
         }
         result?;
+        // Assembled HLS AAC is fragmented MP4; repack so the full length is known.
+        super::save::ensure_unfragmented(&final_path);
         Ok(final_path)
     }
 }
