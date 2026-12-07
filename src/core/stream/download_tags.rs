@@ -38,6 +38,7 @@ pub(crate) struct Tags {
     pub(crate) album: String,
     pub(crate) year: Option<u32>,
     pub(crate) track: Option<u32>,
+    pub(crate) album_artist: Option<String>,
 }
 
 fn first_text(candidates: &[Option<&str>]) -> String {
@@ -76,6 +77,7 @@ impl DownloadInfo {
             album: first_text(&[self.album.as_deref()]),
             year,
             track: None,
+            album_artist: None,
         }
     }
 
@@ -206,6 +208,9 @@ fn write_tags_with_policy(
     if !tags.album.is_empty() && (!only_missing || tag.album().is_none()) {
         tag.set_album(tags.album.clone());
     }
+    if let Some(album_artist) = &tags.album_artist {
+        tag.insert_text(ItemKey::AlbumArtist, album_artist.clone());
+    }
     if let Some(track) = tags.track {
         tag.set_track(track);
     }
@@ -278,6 +283,7 @@ pub(crate) mod tests {
             album: "Альбом".into(),
             year: Some(2024),
             track: None,
+            album_artist: None,
         };
         let downloaded = fixture.file("source.webm", WEBM);
         let converted = fixture.0.join("from-webm.opus");
