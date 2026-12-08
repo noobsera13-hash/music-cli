@@ -1,7 +1,7 @@
 use crate::app::App;
-use crate::app::playlists::Screen;
+use crate::app::playlists::{EntryFilter, Screen};
 use crate::core::diagnostics::redact;
-use crate::core::library::imported::{Counts, ImportedEntry, Resolution};
+use crate::core::library::imported::{Counts, ImportedEntry, ImportedPlaylist, Resolution};
 use crate::ui::hitboxes::{HitAction, HitLayer, HitboxRegistry};
 use crate::ui::keymap::command_key;
 use crossterm::event::{KeyCode, KeyEvent};
@@ -10,6 +10,7 @@ use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
+use std::io::{self, Write};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -19,6 +20,8 @@ pub enum Action {
     Back,
     Playlist(usize),
     Entry(usize),
+    Filter(EntryFilter),
+    CopyMissed,
     PlayAll,
 }
 
@@ -32,7 +35,23 @@ pub fn activate(app: &mut App, action: Action) {
             app.playlists.selection = index;
             app.open_selected_playlist();
         }
-        Action::Entry(index) => app.playlists.entry = index,
+        Action::Entry(index) => {
+            app.playlists.entry = index;
+            app.playlists.message = None;
+        }
+        Action::Filter(filter) => app.playlists.set_filter(filter),
+        Action::CopyMissed => {
+            if let Some(Screen::Details(index)) = app.playlists.screen {
+                let playlist = &app.playlists.store.playlists[index];
+                app.playlists.message = Some(match copy_missed(playlist, io::stdout().lock()) {
+                    Ok(0) => "В плейлисте нет пропусков".into(),
+                    Ok(count) => {
+                        format!("Список передан терминалу для копирования (OSC 52) · {count} тр.")
+                    }
+                    Err(_) => "Не удалось передать список терминалу для копирования".into(),
+                });
+            }
+        }
         Action::PlayAll => {
             if let Some(Screen::Details(index)) = app.playlists.screen {
                 app.play_imported_playlist(index, None);
@@ -56,7 +75,28 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         (Some(Screen::Browse), Some(KeyCode::Char('i' | 'I'))) => activate(app, Action::Import),
         (Some(Screen::Browse), Some(KeyCode::Enter)) => app.open_selected_playlist(),
         (Some(Screen::Details(index)), Some(KeyCode::Enter)) => {
-            app.play_imported_playlist(index, Some(app.playlists.entry));
+            if let Some(entry) = app.playlists.selected_entry() {
+                app.play_imported_playlist(index, Some(entry));
+            }
+        }
+        (Some(Screen::Details(_)), Some(KeyCode::Tab)) => {
+            let next = app.playlists.filter.next();
+            activate(app, Action::Filter(next));
+        }
+        (Some(Screen::Details(_)), Some(KeyCode::Char('a' | 'A'))) => {
+            activate(app, Action::Filter(EntryFilter::All))
+        }
+        (Some(Screen::Details(_)), Some(KeyCode::Char('l' | 'L'))) => {
+            activate(app, Action::Filter(EntryFilter::Local))
+        }
+        (Some(Screen::Details(_)), Some(KeyCode::Char('y' | 'Y'))) => {
+            activate(app, Action::Filter(EntryFilter::YouTube))
+        }
+        (Some(Screen::Details(_)), Some(KeyCode::Char('s' | 'S'))) => {
+            activate(app, Action::Filter(EntryFilter::Missed))
+        }
+        (Some(Screen::Details(_)), Some(KeyCode::Char('c' | 'C'))) => {
+            activate(app, Action::CopyMissed)
         }
         (Some(Screen::Details(_)), Some(KeyCode::F(5))) => activate(app, Action::PlayAll),
         (_, Some(KeyCode::Up | KeyCode::Char('k' | 'K'))) => app.playlists.move_selection(-1),
@@ -89,6 +129,34 @@ fn original_label(entry: &ImportedEntry) -> String {
         format!("{} · {title}", entry.original.artist)
     };
     redact(&label)
+}
+
+fn copy_missed(playlist: &ImportedPlaylist, mut output: impl Write) -> io::Result<usize> {
+    let mut missed = playlist
+        .entries
+        .iter()
+        .filter(|entry| matches!(entry.resolution, Resolution::Missed(_)))
+        .peekable();
+    if missed.peek().is_none() {
+        return Ok(0);
+    }
+
+    // OSC 52 writes to the host clipboard when enabled by the terminal.
+    output.write_all(b"\x1b]52;c;")?;
+    let mut encoded =
+        base64::write::EncoderWriter::new(&mut output, &base64::engine::general_purpose::STANDARD);
+    let mut count = 0;
+    for entry in missed {
+        if count > 0 {
+            encoded.write_all(b"\n")?;
+        }
+        encoded.write_all(original_label(entry).as_bytes())?;
+        count += 1;
+    }
+    let output = encoded.finish()?;
+    output.write_all(b"\x07")?;
+    output.flush()?;
+    Ok(count)
 }
 
 fn resolution(entry: &ImportedEntry) -> (&str, Color, String) {
@@ -332,17 +400,36 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
                     .style(Style::new().add_modifier(Modifier::BOLD)),
                 name,
             );
-            message(
-                frame,
-                counts,
-                &summary(playlist.entries.len(), playlist.counts()),
-                dim,
-            );
+            let totals = playlist.counts();
+            let mut offset = 0;
+            for (filter, name, count) in [
+                (EntryFilter::All, "A Все", playlist.entries.len()),
+                (EntryFilter::Local, "L Локально", totals.local),
+                (EntryFilter::YouTube, "Y YouTube", totals.youtube),
+                (EntryFilter::Missed, "S Пропуски", totals.missed),
+            ] {
+                let label = if state.filter == filter {
+                    format!("[{name} {count}]")
+                } else {
+                    format!("{name} {count}")
+                };
+                add_button(
+                    frame,
+                    hitboxes,
+                    counts,
+                    &mut offset,
+                    &label,
+                    Action::Filter(filter),
+                );
+            }
             if let Some(text) = &playlist.note {
                 message(frame, note, text, Color::Yellow);
             }
-            for (index, area, style) in rows(state.entry, playlist.entries.len(), list) {
-                let entry = &playlist.entries[index];
+            if state.visible_entries.is_empty() {
+                message(frame, list, "Нет треков с таким статусом", dim);
+            }
+            for (index, area, style) in rows(state.entry, state.visible_entries.len(), list) {
+                let entry = &playlist.entries[state.visible_entries[index]];
                 let (label, color, _) = resolution(entry);
                 let line = Line::from(vec![
                     Span::styled(format!("{label:<8} "), Style::new().fg(color)),
@@ -356,7 +443,10 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
                     HitLayer::Modal,
                 );
             }
-            if let Some(entry) = playlist.entries.get(state.entry) {
+            if let Some(text) = &state.message {
+                message(frame, selected, text, dim);
+            } else if let Some(index) = state.selected_entry() {
+                let entry = &playlist.entries[index];
                 let (label, color, detail) = resolution(entry);
                 let album = if entry.original.album.is_empty() {
                     String::new()
@@ -366,14 +456,9 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
                 let text = format!(
                     "{}/{}  ·  {label} · {detail}{album}",
                     state.entry + 1,
-                    playlist.entries.len()
+                    state.visible_entries.len()
                 );
-                message(
-                    frame,
-                    selected,
-                    state.message.as_deref().unwrap_or(&text),
-                    color,
-                );
+                message(frame, selected, &text, color);
             }
             add_button(
                 frame,
@@ -382,6 +467,14 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
                 &mut button,
                 "F5 Играть все",
                 Action::PlayAll,
+            );
+            add_button(
+                frame,
+                hitboxes,
+                footer,
+                &mut button,
+                "C Копировать пропуски",
+                Action::CopyMissed,
             );
             add_button(
                 frame,
@@ -403,5 +496,69 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
                 dim,
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::AppConfig;
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use crossterm::event::KeyModifiers;
+    use serde_json::json;
+
+    fn playlist() -> ImportedPlaylist {
+        serde_json::from_value(json!({
+            "name": "Импорт",
+            "entries": [
+                {"original": {"artist": "Кино", "title": "Первый"}, "resolution": {"Missed": "нет"}},
+                {"original": {"title": "На диске"}, "resolution": {"Local": "track.flac"}},
+                {"original": {"title": "Последний"}, "resolution": {"Missed": "нет"}}
+            ]
+        })).unwrap()
+    }
+
+    #[test]
+    fn filtered_selection_maps_to_original_indices_and_handles_empty_views() {
+        let (mut app, _, _) = App::for_test(AppConfig::default());
+        app.playlists.store.playlists.push(playlist());
+        app.open_selected_playlist();
+        let press = |app: &mut App, code| handle_key(app, KeyEvent::new(code, KeyModifiers::NONE));
+        press(&mut app, KeyCode::Char('ы')); // S on the Russian layout
+        assert_eq!(app.playlists.visible_entries, [0, 2]);
+        press(&mut app, KeyCode::End);
+        assert_eq!(app.playlists.selected_entry(), Some(2));
+        press(&mut app, KeyCode::Char('y'));
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.playlists.selected_entry(), None);
+        assert!(app.playlists.message.is_none());
+        press(&mut app, KeyCode::Char('l'));
+        assert_eq!(app.playlists.visible_entries, [1]);
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(app.playlists.filter, EntryFilter::YouTube);
+        app.open_selected_playlist();
+        assert_eq!(app.playlists.visible_entries, [0, 1, 2]);
+    }
+
+    #[test]
+    fn clipboard_request_contains_only_missed_titles_in_playlist_order() {
+        let mut playlist = playlist();
+        let mut output = Vec::new();
+        assert_eq!(copy_missed(&playlist, &mut output).unwrap(), 2);
+        let content = output
+            .strip_prefix(b"\x1b]52;c;")
+            .unwrap()
+            .strip_suffix(b"\x07")
+            .unwrap();
+        assert_eq!(
+            STANDARD.decode(content).unwrap(),
+            "Кино · Первый\nПоследний".as_bytes()
+        );
+        playlist
+            .entries
+            .retain(|entry| matches!(entry.resolution, Resolution::Local(_)));
+        output.clear();
+        assert_eq!(copy_missed(&playlist, &mut output).unwrap(), 0);
+        assert!(output.is_empty());
     }
 }

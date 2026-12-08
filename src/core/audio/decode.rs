@@ -169,7 +169,10 @@ impl TrackDecoder {
                 (Box::new(src), sk, false, ext.to_ascii_uppercase())
             }
             TrackSource::LiveStream { url, .. } => {
-                let src = LiveIcySource::open(url.clone(), icy_title_tx)?;
+                let cancel = stream_open
+                    .map(|options| options.cancel.clone())
+                    .unwrap_or_default();
+                let src = LiveIcySource::open(url.clone(), icy_title_tx, cancel)?;
                 let label = if let Some(ref mime) = src.mime_hint {
                     hint.mime_type(mime);
                     if mime.contains("aac") {

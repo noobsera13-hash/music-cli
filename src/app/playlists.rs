@@ -16,6 +16,36 @@ pub enum Screen {
     Details(usize),
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EntryFilter {
+    #[default]
+    All,
+    Local,
+    YouTube,
+    Missed,
+}
+
+impl EntryFilter {
+    pub fn next(self) -> Self {
+        match self {
+            Self::All => Self::Local,
+            Self::Local => Self::YouTube,
+            Self::YouTube => Self::Missed,
+            Self::Missed => Self::All,
+        }
+    }
+
+    fn matches(self, resolution: &Resolution) -> bool {
+        matches!(
+            (self, resolution),
+            (Self::All, _)
+                | (Self::Local, Resolution::Local(_))
+                | (Self::YouTube, Resolution::YouTube(_))
+                | (Self::Missed, Resolution::Missed(_))
+        )
+    }
+}
+
 #[derive(Default)]
 pub struct PlaylistState {
     path: Option<PathBuf>,
@@ -25,6 +55,9 @@ pub struct PlaylistState {
     pub job: Option<ImportJob>,
     pub cancelling: bool,
     pub selection: usize,
+    pub filter: EntryFilter,
+    pub visible_entries: Vec<usize>,
+    /// Position in `visible_entries`, which maps each displayed row to the stored playlist.
     pub entry: usize,
     pub message: Option<String>,
 }
@@ -52,14 +85,42 @@ impl PlaylistState {
     pub fn move_selection(&mut self, delta: isize) {
         let (selected, len) = match self.screen {
             Some(Screen::Browse) => (&mut self.selection, self.store.playlists.len()),
-            Some(Screen::Details(index)) => {
-                (&mut self.entry, self.store.playlists[index].entries.len())
+            Some(Screen::Details(_)) => {
+                self.message = None;
+                (&mut self.entry, self.visible_entries.len())
             }
             _ => return,
         };
         *selected = selected
             .saturating_add_signed(delta)
             .min(len.saturating_sub(1));
+    }
+
+    pub fn set_filter(&mut self, filter: EntryFilter) {
+        let Some(Screen::Details(index)) = self.screen else {
+            return;
+        };
+        self.filter = filter;
+        self.entry = 0;
+        self.message = None;
+        self.visible_entries.clear();
+        self.visible_entries.extend(
+            self.store.playlists[index]
+                .entries
+                .iter()
+                .enumerate()
+                .filter(|(_, entry)| filter.matches(&entry.resolution))
+                .map(|(index, _)| index),
+        );
+    }
+
+    pub fn selected_entry(&self) -> Option<usize> {
+        self.visible_entries.get(self.entry).copied()
+    }
+
+    fn open_details(&mut self) {
+        self.screen = Some(Screen::Details(self.selection));
+        self.set_filter(EntryFilter::All);
     }
 }
 
@@ -135,9 +196,7 @@ impl App {
             .get(self.playlists.selection)
             .is_some()
         {
-            self.playlists.screen = Some(Screen::Details(self.playlists.selection));
-            self.playlists.entry = 0;
-            self.playlists.message = None;
+            self.playlists.open_details();
         }
     }
 
@@ -156,9 +215,8 @@ impl App {
             Outcome::Saved(store) => {
                 state.selection = store.playlists.len().saturating_sub(1);
                 state.store = store;
-                state.entry = 0;
                 if state.screen.is_some() {
-                    state.screen = Some(Screen::Details(state.selection));
+                    state.open_details();
                 }
                 self.set_status("Плейлист сохранён · F7 открыть");
             }

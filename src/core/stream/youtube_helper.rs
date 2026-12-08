@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
-const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+// The standalone yt-dlp binary may need several seconds to unpack on startup.
+const YT_DLP_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+const RUNTIME_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_OUTPUT: u64 = 2 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -108,13 +110,17 @@ fn select_helper(
     cancelled: &impl Fn() -> bool,
 ) -> Result<Helper, HelperError> {
     let mut error = HelperError::Missing;
+    let mut seen = std::collections::HashSet::new();
     for path in candidates.filter(|path| path.is_file()) {
+        if !seen.insert(path.clone()) {
+            continue;
+        }
         check(deadline, cancelled)?;
         let mut command = hidden_cmd(&path);
         command.args(["--ignore-config", "--no-plugin-dirs", "--version"]);
         match run(
             &mut command,
-            deadline.min(Instant::now() + PROBE_TIMEOUT),
+            deadline.min(Instant::now() + YT_DLP_PROBE_TIMEOUT),
             cancelled,
         ) {
             Ok(output) if output.status.success() => {
@@ -130,7 +136,11 @@ fn select_helper(
                 }
             }
             Err(HelperError::Cancelled) => return Err(HelperError::Cancelled),
-            _ => {}
+            Err(cause) => {
+                error = cause;
+                continue;
+            }
+            Ok(_) => {}
         }
         error = HelperError::Incompatible;
     }
@@ -172,7 +182,7 @@ fn select_runtime(
         command.arg(if name == "quickjs" { "-h" } else { "--version" });
         let result = run(
             &mut command,
-            deadline.min(Instant::now() + PROBE_TIMEOUT),
+            deadline.min(Instant::now() + RUNTIME_PROBE_TIMEOUT),
             cancelled,
         );
         if let Ok(output) = result
@@ -243,7 +253,7 @@ pub fn bundled_ejs(helper: &Helper, deadline: Instant) -> Option<bool> {
     ]);
     let output = run(
         &mut command,
-        deadline.min(Instant::now() + PROBE_TIMEOUT),
+        deadline.min(Instant::now() + YT_DLP_PROBE_TIMEOUT),
         &|| false,
     )
     .ok()?;
@@ -536,6 +546,29 @@ pub(crate) mod tests {
             assert_eq!(runtime.name, "node");
             assert_eq!(runtime.version, "22.2.0");
         }
+    }
+
+    #[test]
+    fn detects_slow_starting_helper_and_reports_launch_failures() {
+        let dir = PrivateDir::temporary().unwrap();
+        let marker = dir.path();
+        let dir_path = marker.parent().unwrap();
+        let slow = fake_program(
+            dir_path,
+            "slow",
+            "ping -n 4 127.0.0.1 >nul\necho 2026.12.06\n",
+            "sleep 3\necho 2026.12.06\n",
+        );
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let helper = select_helper(std::iter::once(slow), deadline, &|| false).unwrap();
+        assert_eq!(helper.version, "2026.12.6");
+
+        let invalid = dir_path.join("invalid.exe");
+        std::fs::write(&invalid, b"invalid executable").unwrap();
+        assert!(matches!(
+            select_helper(std::iter::once(invalid), deadline, &|| false),
+            Err(HelperError::Launch)
+        ));
     }
 
     #[test]

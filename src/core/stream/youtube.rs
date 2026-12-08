@@ -60,29 +60,26 @@ pub struct DownloadedFile {
     pub cover_missing: bool,
 }
 
-fn helper_capabilities(managed_only: bool) -> YtmCapabilities {
+fn helper_capabilities(managed_only: bool) -> Result<YtmCapabilities, HelperError> {
     let deadline = Instant::now() + Duration::from_secs(8);
     let helper = if managed_only {
         find_managed_yt_dlp(deadline)
     } else {
         find_yt_dlp(deadline, &|| false)
-    };
-    let Ok(helper) = helper else {
-        return YtmCapabilities::default();
-    };
+    }?;
     let helper = helper.with_runtime(deadline, &|| false);
     let runtime = helper
         .runtime
         .as_ref()
         .map(|runtime| format!("{} {}", runtime.name, runtime.version));
     let ejs = bundled_ejs(&helper, deadline);
-    YtmCapabilities {
+    Ok(YtmCapabilities {
         helper: true,
         helper_version: Some(helper.version),
         runtime,
         ejs,
         checking: false,
-    }
+    })
 }
 
 pub fn spawn_stream_worker() -> (Sender<StreamRequest>, Receiver<StreamResult>) {
@@ -125,7 +122,7 @@ pub fn spawn_stream_worker() -> (Sender<StreamRequest>, Receiver<StreamResult>) 
                         }
                     }
                     StreamRequest::YtProbeHelper => {
-                        StreamResult::YtHelperProbed(helper_capabilities(false))
+                        StreamResult::YtHelperProbed(helper_capabilities(false).unwrap_or_default())
                     }
                     StreamRequest::YtInstallHelper => install_yt_dlp_helper(),
                     StreamRequest::RadioSearch { query } => match search_radio_stations(&query) {
@@ -292,6 +289,24 @@ pub fn spawn_resolver(name: &str, responses: Sender<ResolveResponse>) -> Sender<
     tx
 }
 
+fn resolve_args<'a>(session: &Session, url: &'a str) -> Vec<&'a str> {
+    let mut args = vec!["--skip-download"];
+    if session.cookies().is_none() {
+        args.extend([
+            "--extractor-args",
+            "youtube:player_client=android_vr,ios,web,default",
+        ]);
+    }
+    args.extend([
+        "-f",
+        "bestaudio[ext=webm]/bestaudio[ext=m4a]/bestaudio",
+        "--print",
+        "%(.{url,ext,protocol,http_headers,duration,thumbnail,artist,uploader,title})j",
+        url,
+    ]);
+    args
+}
+
 fn yt_resolve(
     item: &YtTrackItem,
     force_refresh: bool,
@@ -359,18 +374,7 @@ fn yt_resolve(
     };
 
     let url = format!("https://music.youtube.com/watch?v={}", item.id);
-    let args = [
-        "--skip-download",
-        "--extractor-args",
-        // Preserve the helper's compatible clients in the same process.
-        "youtube:player_client=android_vr,ios,web,default",
-        "-f",
-        "bestaudio[ext=webm]/bestaudio[ext=m4a]/bestaudio",
-        "--print",
-        "%(.{url,ext,protocol,http_headers,duration,thumbnail,artist,uploader,title})j",
-        url.as_str(),
-    ];
-
+    let args = resolve_args(session, &url);
     let out = run_yt_dlp_with_auth(&helper, &args, session, deadline, &cancelled)?;
 
     let Ok(v) = serde_json::from_slice::<Value>(&out.stdout) else {
@@ -597,11 +601,9 @@ fn install_yt_dlp_helper() -> StreamResult {
     if let Err(error) = super::youtube_install::install() {
         return StreamResult::YtHelperFailed(error.message().into());
     }
-    let capabilities = helper_capabilities(true);
-    if capabilities.helper {
-        StreamResult::YtHelperInstalled(capabilities)
-    } else {
-        StreamResult::YtHelperFailed(HelperError::Incompatible.message().into())
+    match helper_capabilities(true) {
+        Ok(capabilities) => StreamResult::YtHelperInstalled(capabilities),
+        Err(error) => StreamResult::YtHelperFailed(error.message().into()),
     }
 }
 
@@ -609,6 +611,16 @@ fn install_yt_dlp_helper() -> StreamResult {
 mod tests {
     use super::*;
     use crate::core::ytm::model::{YtmItem, track};
+
+    #[test]
+    fn cookie_playback_lets_the_helper_choose_compatible_clients() {
+        let url = "https://music.youtube.com/watch?v=SampleID001";
+        let guest = resolve_args(&Session::Guest, url);
+        assert!(guest.contains(&"--extractor-args"));
+        let account = resolve_args(&Session::fixture_cookies("listener"), url);
+        assert!(!account.contains(&"--extractor-args"));
+        assert_eq!(account.last(), Some(&url));
+    }
 
     #[test]
     fn prepares_a_missing_download_folder_without_replacing_an_existing_file() {

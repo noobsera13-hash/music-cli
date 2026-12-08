@@ -4,11 +4,11 @@ pub mod exclusive;
 pub mod shared;
 
 use crate::core::queue::QueueTransition;
-use crate::core::stream::http_source::HttpAudioError;
+use crate::core::stream::http_source::{HttpAudioError, HttpOpenOptions};
 pub mod eq;
 use crate::core::types::{
     AnalysisConsumer, AudioCommand, AudioEvent, OutputFormatInfo, OutputMode, Playable,
-    PlaybackSnapshot, SourceFormatInfo, TrackId, TrackSource, TransportState,
+    PlaybackSnapshot, RequestId, SourceFormatInfo, TrackId, TrackSource, TransportState,
 };
 use crossbeam_channel::{Receiver, Sender, bounded};
 use decode::{DecodeStep, TrackDecoder};
@@ -18,7 +18,7 @@ use ringbuf::HeapRb;
 use ringbuf::traits::{Observer, Producer, Split};
 use shared::{OutputSharedState, SharedOutput, TransitionStatus};
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -90,6 +90,7 @@ pub struct AudioEngine {
     pub evt_rx: Receiver<AudioEvent>,
     shared_state: Arc<OutputSharedState>,
     snapshot_meta: Arc<std::sync::Mutex<SnapshotMeta>>,
+    radio_cancel: Option<Arc<AtomicBool>>,
     _control_thread: Option<JoinHandle<()>>,
 }
 
@@ -175,6 +176,7 @@ impl AudioEngine {
                 evt_rx,
                 shared_state,
                 snapshot_meta,
+                radio_cancel: None,
                 _control_thread: Some(handle),
             },
             analysis_cons,
@@ -191,6 +193,7 @@ impl AudioEngine {
             evt_rx,
             shared_state: Arc::new(OutputSharedState::new(volume)),
             snapshot_meta: Arc::new(std::sync::Mutex::new(SnapshotMeta::default())),
+            radio_cancel: None,
             _control_thread: None,
         };
         (engine, commands, events)
@@ -253,6 +256,7 @@ impl AudioEngine {
                 evt_rx,
                 shared_state,
                 snapshot_meta,
+                radio_cancel: None,
                 _control_thread: Some(thread),
             },
             pull,
@@ -305,7 +309,48 @@ impl AudioEngine {
         }
     }
 
+    pub fn open(
+        &mut self,
+        playable: Playable,
+        autoplay: bool,
+        resume_ms: Option<u64>,
+        request_id: RequestId,
+        stream_open: Option<HttpOpenOptions>,
+    ) {
+        self.cancel_radio();
+        let stream_open = if matches!(playable.source, TrackSource::LiveStream { .. }) {
+            let cancel = Arc::new(AtomicBool::new(false));
+            self.radio_cancel = Some(cancel.clone());
+            Some(HttpOpenOptions {
+                cancel,
+                retry_initial_403: false,
+            })
+        } else {
+            stream_open
+        };
+        let _ = self.cmd_tx.send(AudioCommand::Open {
+            playable,
+            autoplay,
+            resume_ms,
+            request_id,
+            stream_open,
+        });
+    }
+
+    pub(crate) fn cancel_radio(&mut self) {
+        // A stalled decoder cannot drain the command queue until its read returns.
+        if let Some(cancel) = self.radio_cancel.take() {
+            cancel.store(true, Ordering::Release);
+        }
+    }
+
+    pub fn stop(&mut self) {
+        self.cancel_radio();
+        let _ = self.cmd_tx.send(AudioCommand::Stop);
+    }
+
     pub fn shutdown(&mut self) {
+        self.cancel_radio();
         let _ = self.cmd_tx.send(AudioCommand::Shutdown);
         if let Some(h) = self._control_thread.take() {
             let _ = h.join();
@@ -368,9 +413,15 @@ fn reconnect_track(
     format: &OutputFormatInfo,
     position: u64,
     icy_tx: Sender<String>,
+    radio_open: Option<&HttpOpenOptions>,
 ) -> Result<(TrackDecoder, u64), decode::DecodeError> {
-    let mut decoder =
-        TrackDecoder::open(playable, format.sample_rate, format.channels, Some(icy_tx))?;
+    let mut decoder = TrackDecoder::open_with_options(
+        playable,
+        format.sample_rate,
+        format.channels,
+        Some(icy_tx),
+        radio_open,
+    )?;
     let position = if position > 0 && decoder.capabilities().seekable {
         decoder.seek_ms(position)?
     } else {
@@ -396,6 +447,12 @@ fn run_control_loop(
     let mut output = Some(initial_output);
     let mut current: Option<TrackDecoder> = None;
     let mut current_playable: Option<Playable> = None;
+    let mut radio_open: Option<HttpOpenOptions> = None;
+    let cancelled = |options: &Option<HttpOpenOptions>| {
+        options
+            .as_ref()
+            .is_some_and(|options| options.cancel.load(Ordering::Acquire))
+    };
     let mut primed: Option<(QueueTransition, Playable, TrackDecoder)> = None;
     let mut pending_transition: Option<(QueueTransition, Playable, TrackDecoder)> = None;
     let mut active_request_id = 0;
@@ -459,6 +516,7 @@ fn run_control_loop(
                     let capabilities = decoder.capabilities();
                     let source_format = decoder.source_format().clone();
                     active_track_id = Some(playable.track_id);
+                    radio_open = None;
                     current_playable = Some(playable);
                     current = Some(decoder);
                     if let Ok(mut m) = meta.lock() {
@@ -580,7 +638,8 @@ fn run_control_loop(
                     }
 
                     let playing_track = current_playable.as_ref().filter(|_| {
-                        shared.ended_generation.load(Ordering::Acquire) != generation
+                        !cancelled(&radio_open)
+                            && shared.ended_generation.load(Ordering::Acquire) != generation
                             && (current.is_some() || playing)
                     });
                     let switched = opened.and_then(|opened| {
@@ -591,10 +650,12 @@ fn run_control_loop(
                                     opened.output.info(),
                                     resume_ms,
                                     icy_tx.clone(),
+                                    radio_open.as_ref(),
                                 )
                             })
                             .transpose();
                         match resumed {
+                            _ if cancelled(&radio_open) => Ok((opened, None, None)),
                             Ok(resumed) => Ok((opened, resumed, None)),
                             Err(error) if reason.is_some() => Ok((opened, None, Some(error))),
                             Err(error) => Err(format!("Не удалось восстановить трек: {error}")),
@@ -759,6 +820,7 @@ fn run_control_loop(
                     shared.position_ms.store(0, Ordering::Release);
                     current = None;
                     current_playable = None;
+                    radio_open = None;
                     primed = None;
                     pending_transition = None;
                     end_queued = false;
@@ -792,6 +854,11 @@ fn run_control_loop(
                     request_id,
                     stream_open,
                 } => {
+                    let is_radio = matches!(playable.source, TrackSource::LiveStream { .. });
+                    if is_radio && cancelled(&stream_open) {
+                        continue;
+                    }
+                    radio_open = if is_radio { stream_open.clone() } else { None };
                     pending_seek = None;
                     active_request_id = request_id;
                     pending_transition = None;
@@ -833,6 +900,11 @@ fn run_control_loop(
                         }
                         Ok((decoder, position))
                     });
+                    if cancelled(&radio_open) {
+                        current = None;
+                        current_playable = None;
+                        continue;
+                    }
                     match opened {
                         Ok((dec, position)) => {
                             let caps = dec.capabilities();
@@ -958,6 +1030,10 @@ fn run_control_loop(
                     Some(d) => d.next_block(generation),
                     None => break,
                 };
+                if cancelled(&radio_open) {
+                    current = None;
+                    break;
+                }
                 match step {
                     DecodeStep::Block(b) => {
                         if prod.try_push(b).is_err() {
@@ -1031,6 +1107,7 @@ fn report_source_error(
 mod tests {
     use super::*;
     use crate::core::fft::{AudioAnalyzer, FFT_SIZE};
+    use crate::core::library::tests::TestLibrary;
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
 
@@ -1352,6 +1429,103 @@ mod tests {
         std::fs::remove_file(path).unwrap();
     }
 
+    fn stalled_radio(
+        send_headers: bool,
+        audio: Vec<u8>,
+    ) -> (Playable, Receiver<()>, Sender<()>, JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/radio", listener.local_addr().unwrap());
+        let (ready, ready_rx) = bounded(1);
+        let (release, release_rx) = bounded::<()>(0);
+        let worker = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            for line in BufReader::new(&mut socket).lines() {
+                if line.unwrap().is_empty() {
+                    break;
+                }
+            }
+            if send_headers {
+                socket
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\n\r\n")
+                    .unwrap();
+                socket.write_all(&audio).unwrap();
+            }
+            ready.send(()).unwrap();
+            // Keep the connection open until the assertion has run, with a fallback
+            // deadline so a regression cannot leave the test blocked forever.
+            let _ = release_rx.recv_timeout(Duration::from_secs(8));
+        });
+        let radio = Playable {
+            track_id: 1,
+            source: TrackSource::LiveStream {
+                url,
+                station_name: "Fixture Radio".into(),
+                station_uuid: None,
+            },
+            title: "Fixture Radio".into(),
+            artist: String::new(),
+            duration_ms: None,
+        };
+        (radio, ready_rx, release, worker)
+    }
+
+    #[test]
+    fn stalled_radio_can_switch_to_a_local_track_after_playing() {
+        let fixture = TestLibrary::new();
+        let wave = wave_fixture();
+        let path = fixture.file("replacement.wav", &wave);
+        let track = crate::core::library::inspect_file(&path, &Default::default()).unwrap();
+        let local = Playable::from(&track);
+        let local_id = local.track_id;
+
+        let (mut engine, mut pull) = AudioEngine::for_stream_test();
+        let (radio, sent, hold_open, server) = stalled_radio(true, wave[..44 + 96_000].to_vec());
+        engine.open(radio, true, None, 1, None);
+        let timeout = Duration::from_secs(3);
+        sent.recv_timeout(timeout).unwrap();
+        let playback_deadline = Instant::now() + timeout;
+        loop {
+            if let Some(block) = pull() {
+                assert_eq!(block.track_id, 1);
+                if block.end_ms >= 500 {
+                    break;
+                }
+            } else {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert!(Instant::now() < playback_deadline, "radio never played");
+        }
+
+        engine.open(local, true, None, 2, None);
+        let switch_deadline = Instant::now() + timeout;
+        while !pull().is_some_and(|block| block.track_id == local_id) {
+            assert!(Instant::now() < switch_deadline, "local track never played");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        drop(hold_open);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn stalled_radio_can_shutdown_before_headers_or_audio() {
+        for send_headers in [false, true] {
+            let (mut engine, _) = AudioEngine::for_stream_test();
+            let (radio, sent, hold_open, server) = stalled_radio(send_headers, Vec::new());
+            engine.open(radio, true, None, 1, None);
+            let timeout = Duration::from_secs(3);
+            sent.recv_timeout(timeout).unwrap();
+
+            let start = Instant::now();
+            engine.shutdown();
+            assert!(start.elapsed() < timeout, "shutdown waited for the station");
+            drop(hold_open);
+            server.join().unwrap();
+        }
+    }
+
     #[test]
     fn reconnect_seeks_range_vod_and_restarts_vod_without_range() {
         for seekable in [true, false] {
@@ -1416,7 +1590,7 @@ mod tests {
             };
             let (icy_tx, _) = bounded(1);
             let (mut decoder, position) =
-                reconnect_track(&playable, &format, 1500, icy_tx).unwrap();
+                reconnect_track(&playable, &format, 1500, icy_tx, None).unwrap();
             assert_eq!(decoder.capabilities().seekable, seekable);
             assert_eq!(position, if seekable { 1500 } else { 0 });
             let DecodeStep::Block(block) = decoder.next_block(2) else {

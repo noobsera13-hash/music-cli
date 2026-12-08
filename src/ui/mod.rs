@@ -131,20 +131,28 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
 fn draw_source_header(frame: &mut Frame, app: &mut App, area: Rect) {
     let dim = Style::new().fg(Color::Rgb(150, 161, 181));
     let tabs = [
-        (SourceTab::Local, "1 локальные", 0),
-        (SourceTab::YouTube, "2 youtube", 14),
-        (SourceTab::Radio, "3 радио", 26),
-        (SourceTab::Yandex, "4 яндекс", 36),
-        (SourceTab::SoundCloud, "5 soundcloud", 47),
+        (SourceTab::Local, "1 локальные"),
+        (SourceTab::YouTube, "2 youtube"),
+        (SourceTab::Radio, "3 радио"),
+        (SourceTab::Yandex, "4 яндекс"),
+        (SourceTab::SoundCloud, "5 soundcloud"),
     ];
-    for (tab, label, offset) in tabs {
-        let rect = Rect::new(
-            area.x.saturating_add(offset),
-            area.y,
-            icons::cells(label),
-            1,
-        )
-        .intersection(area);
+    let labels_width: u16 = tabs.iter().map(|(_, label)| icons::cells(label)).sum();
+    let gaps = (tabs.len() - 1) as u16;
+    let compact = area.width < labels_width + gaps;
+    let gap = if area.width >= labels_width + 3 * gaps {
+        3
+    } else {
+        1
+    };
+    let mut x = area.x;
+    for (tab, label) in tabs {
+        let label = if compact {
+            label.split(' ').next().unwrap_or(label)
+        } else {
+            label
+        };
+        let rect = Rect::new(x, area.y, icons::cells(label), 1).intersection(area);
         let style = if app.active_tab == tab {
             Style::new()
                 .fg(Color::White)
@@ -154,6 +162,7 @@ fn draw_source_header(frame: &mut Frame, app: &mut App, area: Rect) {
         };
         frame.render_widget(Paragraph::new(label).style(style), rect);
         app.hitboxes.add(rect, HitAction::Tab(tab));
+        x = rect.right().saturating_add(gap);
     }
 
     let count = match app.active_tab {
@@ -172,22 +181,29 @@ fn draw_source_header(frame: &mut Frame, app: &mut App, area: Rect) {
         SourceTab::SoundCloud if app.sc.is_busy() => "Загрузка…".into(),
         SourceTab::SoundCloud => app.sc.visible_len().to_string(),
     };
-    let width = icons::cells(&count);
-    if area.width >= 35_u16.saturating_add(width) {
-        let rect = Rect::new(area.right() - width, area.y, width, area.height);
-        frame.render_widget(Paragraph::new(count).style(dim), rect);
-    }
     let label = if app.playlists.job.is_some() {
         "F7 импорт…"
     } else {
         "F7 плейлисты"
     };
+    let remaining = area.right().saturating_sub(x);
+    let label = if icons::cells(label) <= remaining {
+        label
+    } else {
+        "F7"
+    };
     let label_width = icons::cells(label);
-    if area.width >= 37 + label_width + width {
-        let rect = Rect::new(area.x + 35, area.y, label_width, 1);
+    if label_width <= remaining {
+        let rect = Rect::new(x, area.y, label_width, 1);
         frame.render_widget(Paragraph::new(label).style(dim), rect);
         app.hitboxes
             .add(rect, HitAction::Playlists(playlists::Action::Toggle));
+        x = rect.right().saturating_add(1);
+    }
+    let width = icons::cells(&count);
+    if width <= area.right().saturating_sub(x) {
+        let rect = Rect::new(area.right() - width, area.y, width, area.height);
+        frame.render_widget(Paragraph::new(count).style(dim), rect);
     }
 }
 

@@ -477,6 +477,29 @@ mod tests {
     }
 
     #[test]
+    fn source_tabs_and_playlist_shortcut_have_separate_click_targets() {
+        for width in [24, 56, 65, 80] {
+            let (mut app, _, _) = App::for_test(AppConfig::default());
+            let mut terminal = Terminal::new(TestBackend::new(width, 24)).unwrap();
+            let screen = draw(&mut terminal, &mut app);
+            if width >= 65 {
+                assert!(screen.contains("4 яндекс"));
+                assert!(screen.contains("5 soundcloud"));
+            }
+            for tab in [SourceTab::Yandex, SourceTab::SoundCloud] {
+                click(&mut app, HitAction::Tab(tab));
+                assert_eq!(app.active_tab, tab, "width {width}");
+                draw(&mut terminal, &mut app);
+            }
+            click(
+                &mut app,
+                HitAction::Playlists(crate::ui::playlists::Action::Toggle),
+            );
+            assert!(app.playlists.screen.is_some());
+        }
+    }
+
+    #[test]
     fn source_tabs_stay_in_place_and_home_renders_centered_controls_and_cover_grid() {
         for (width, height) in [(80, 24), (120, 36)] {
             let (mut app, _, _) = App::for_test(AppConfig::default());
