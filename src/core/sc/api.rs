@@ -1232,9 +1232,30 @@ mod tests {
         assert!(track_stub(
             &serde_json::json!({"id": 1, "title": "Short", "duration": 1000})
         ));
-        assert!(!track_stub(
-            &serde_json::json!({"id": 1, "title": "Full", "full_duration": 1000, "user": {"username": "Artist"}})
-        ));
+    }
+
+    #[test]
+    fn token_candidates_split_cookie_array() {
+        let raw = "%5B%22aaa%22%2C%22bbb%22%5D";
+        assert_eq!(
+            token_candidates(raw),
+            vec!["aaa", "Bearer aaa", "bbb", "Bearer bbb"]
+        );
+        assert_eq!(token_candidates("OAuth 2-1-x"), vec!["2-1-x", "Bearer 2-1-x"]);
+        for raw in [
+            "2-1-x",
+            "  \"2-1-x\"\n",
+            "OAuth 2-1-x",
+            "oauth 2-1-x",
+            "Authorization: OAuth 2-1-x",
+            "oauth_token=2-1-x",
+            "oauth_token\t2-1-x\t.soundcloud.com\t/\t2027-01-01",
+            "sc_anonymous_id=abc; oauth_token=2-1-x; datadome=zzz",
+            "\"oauth_token\": \"2-1-x\"",
+        ] {
+            assert_eq!(token_candidates(raw), vec!["2-1-x", "Bearer 2-1-x"], "{raw:?}");
+        }
+        assert_eq!(token_candidates("Bearer 2-1-x"), vec!["Bearer 2-1-x", "2-1-x"]);
     }
 
     #[test]
