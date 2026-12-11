@@ -344,5 +344,9 @@ xcode-select --install
 ---
 
 <p align="center">
+  <sub>Полуразмерные буквы обложки отрисованы из шрифта JetBrains Mono Bold, © The JetBrains Mono Project Authors, по лицензии SIL Open Font License 1.1 (<code>assets/small-glyphs.png</code>).</sub>
+</p>
+
+<p align="center">
   <sub>Сделано на Rust · Распространяется под лицензией <a href="LICENSE">MIT</a></sub>
 </p>

@@ -679,28 +679,28 @@ impl CoverRenderer {
         orbit_bands: Option<&[f32; NUM_BANDS]>,
     ) {
         self.frame.resize(width, height);
-        if width < 2 || height < 2 || (palette == GlyphPalette::Ascii && (width < 6 || height < 4))
-        {
+        let text = !matches!(palette, GlyphPalette::HalfBlock | GlyphPalette::Pixel);
+        if width < 2 || height < 2 || (text && (width < 6 || height < 4)) {
             return;
         }
 
-        let aspect = 0.5f32;
-        let cx = width as f32 * 0.5;
-        let cy = height as f32 * 0.5;
         let margin = if orbit_bands.is_some() { 0.64 } else { 0.95 };
-        let projection = match mode {
-            CoverMode::Spin3D => spin_projection_extent(),
-            CoverMode::StaticGlow | CoverMode::Disc | CoverMode::Cassette => 1.0,
-        };
-        let scale = (height as f32 * 0.5).min(width as f32 * 0.5 * aspect) * margin / projection;
+        let CellGeometry {
+            cx,
+            cy,
+            scale,
+            aspect,
+        } = CellGeometry::new(width, height, mode, margin);
 
         match palette {
             GlyphPalette::HalfBlock | GlyphPalette::Pixel => {
                 self.render_half_block(width, height, cx, cy, scale, aspect, mode);
             }
-            GlyphPalette::Ascii => {
+            GlyphPalette::Ascii | GlyphPalette::AsciiMini => {
                 self.render_shape_ascii(width, height, cx, cy, scale, aspect, mode);
             }
+            // The image under the text is the whole picture.
+            GlyphPalette::Mini => return,
         }
 
         // Particle assembly transition on track switch
@@ -985,6 +985,59 @@ fn match_shape_glyph(v: &[f32; 6]) -> char {
     best_ch
 }
 
+/// Where the cover sits in a grid of terminal cells: the shared layout of the
+/// ASCII renderers and of the images drawn under their text.
+pub struct CellGeometry {
+    pub cx: f32,
+    pub cy: f32,
+    /// Cover radius in cell heights.
+    pub scale: f32,
+    /// Cell width over cell height.
+    pub aspect: f32,
+}
+
+impl CellGeometry {
+    pub fn new(width: usize, height: usize, mode: CoverMode, margin: f32) -> Self {
+        let aspect = 0.5f32;
+        let projection = match mode {
+            CoverMode::Spin3D => spin_projection_extent(),
+            CoverMode::StaticGlow | CoverMode::Disc | CoverMode::Cassette => 1.0,
+        };
+        Self {
+            cx: width as f32 * 0.5,
+            cy: height as f32 * 0.5,
+            scale: (height as f32 * 0.5).min(width as f32 * 0.5 * aspect) * margin / projection,
+            aspect,
+        }
+    }
+}
+
+/// Samples the cover `per_x` x `per_y` times per cell on the ASCII renderers' grid,
+/// row by row: (linear colour, coverage).
+#[allow(clippy::too_many_arguments)]
+pub fn sample_cells(
+    tex: &CoverTexture,
+    width: usize,
+    height: usize,
+    per_x: usize,
+    per_y: usize,
+    mode: CoverMode,
+    angle: f32,
+    margin: f32,
+    out: &mut Vec<([f32; 3], f32)>,
+) {
+    let g = CellGeometry::new(width, height, mode, margin);
+    let (step_x, step_y) = (g.aspect / g.scale, 1.0 / g.scale);
+    out.clear();
+    for y in 0..height * per_y {
+        let cy = g.cy - (y as f32 + 0.5) / per_y as f32;
+        for x in 0..width * per_x {
+            let cx = (x as f32 + 0.5) / per_x as f32 - g.cx;
+            out.push(sample_mode(tex, cx * step_x, cy * step_y, angle, mode));
+        }
+    }
+}
+
 #[inline]
 fn sample_mode(tex: &CoverTexture, x: f32, y: f32, angle: f32, mode: CoverMode) -> ([f32; 3], f32) {
     match mode {
@@ -1261,6 +1314,7 @@ fn cell_hash(x: u32, y: u32, seed: u64) -> u64 {
 
 #[cfg(test)]
 mod tests {
+
     use super::*;
 
     #[test]

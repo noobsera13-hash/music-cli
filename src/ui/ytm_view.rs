@@ -353,6 +353,7 @@ fn draw_grid(frame: &mut Frame, app: &mut App, area: Rect) {
                     source: RasterSource::Thumbnail(art.rgba.clone()),
                     mode: CoverMode::StaticGlow,
                     angle: 0.0,
+                    layer: None,
                 })
             });
         draw_card(

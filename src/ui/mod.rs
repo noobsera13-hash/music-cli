@@ -1,4 +1,5 @@
 pub mod appearance;
+pub mod art_layers;
 pub mod art_widget;
 mod compact_player;
 pub mod cover_pane;
@@ -13,6 +14,7 @@ mod playlists;
 mod sc_view;
 pub mod scope;
 pub mod settings;
+mod shm_image;
 mod spotify_view;
 pub mod terminal_graphics;
 pub mod text_input;

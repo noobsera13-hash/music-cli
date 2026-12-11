@@ -165,6 +165,8 @@ pub struct App {
     discord: DiscordPresence,
 
     pub status_msg: Option<(String, Instant)>,
+    /// Keeps the full frame rate for a moment after an animated change.
+    animate_until: Option<Instant>,
     pub audio_output_error: Option<String>,
     pub background_diagnostics: Vec<String>,
     pub resolve_ms: Option<u128>,
@@ -370,6 +372,7 @@ impl App {
             stream_now_playing: None,
             discord: DiscordPresence::default(),
             status_msg: None,
+            animate_until: None,
             audio_output_error: None,
             background_diagnostics: Vec::new(),
             resolve_ms: None,
@@ -464,6 +467,30 @@ impl App {
         None
     }
 
+    /// How long the main loop may wait for input before drawing again:
+    /// ~30 fps while anything moves, slow when the screen is static.
+    pub fn frame_interval(&self) -> std::time::Duration {
+        let moving = matches!(
+            self.snapshot.state,
+            TransportState::Playing | TransportState::Buffering
+        ) || self.cover.angular_vel.abs() > 1e-3
+            || self.cover.transition_t < 1.0
+            || self.scanning;
+        if moving
+            || self
+                .animate_until
+                .is_some_and(|until| Instant::now() < until)
+        {
+            std::time::Duration::from_millis(33)
+        } else {
+            std::time::Duration::from_millis(250)
+        }
+    }
+
+    /// Keeps the full frame rate for a moment, e.g. while the visualizer decays.
+    pub fn keep_animating(&mut self) {
+        self.animate_until = Some(Instant::now() + std::time::Duration::from_millis(1500));
+    }
     pub fn tick(&mut self, dt_secs: f32) {
         if let Ok(startup) = self.library_startup.try_recv() {
             self.finish_library_startup(startup);
@@ -847,16 +874,22 @@ impl App {
 
     pub fn hd_fallback(&self) -> Option<String> {
         use crate::core::types::GlyphPalette;
-        if self.config.glyph_palette != GlyphPalette::Pixel {
+        let palette = self.config.glyph_palette;
+        if palette != GlyphPalette::Pixel && palette.under_layer().is_none() {
             return None;
         }
+        let name = palette.display_name();
         if self.compatibility_mode() {
-            Some("HD > ASCII: режим совместимости".into())
-        } else if self.graphics.caps().effective(GlyphPalette::Pixel) == GlyphPalette::HalfBlock {
+            Some(format!("{name} > ASCII: режим совместимости"))
+        } else if palette == GlyphPalette::Pixel
+            && self.graphics.caps().effective(palette) == GlyphPalette::HalfBlock
+        {
             Some(format!(
                 "HD > Pixel: {}",
                 self.graphics.caps().unavailable_reason()
             ))
+        } else if self.graphics.caps().effective(palette) == GlyphPalette::Ascii {
+            Some(format!("{name} > ASCII: needs kitty graphics"))
         } else {
             None
         }
@@ -1748,9 +1781,9 @@ mod tests {
 
     #[test]
     fn zen_hands_defaults_off_and_persists_both_toggle_states() {
-        let config: AppConfig = serde_json::from_str(r#"{"glyph_palette":"HalfBlock"}"#).unwrap();
+        let config: AppConfig = serde_json::from_str(r#"{"glyph_palette":"Mini"}"#).unwrap();
         assert!(!config.zen_hands);
-        assert_eq!(config.glyph_palette, GlyphPalette::HalfBlock);
+        assert_eq!(config.glyph_palette, GlyphPalette::Mini);
         let file = TestConfigFile::create(&config);
         let (mut app, _, _) = App::for_test(config);
         app.test_config = ConfigTestTarget::File(file.0.clone());
@@ -1758,7 +1791,7 @@ mod tests {
         app.toggle_zen_hands();
         let saved = file.read();
         assert!(saved.zen_hands);
-        assert_eq!(saved.glyph_palette, GlyphPalette::HalfBlock);
+        assert_eq!(saved.glyph_palette, GlyphPalette::Mini);
         let (restored, _, _) = App::for_test(saved);
         assert!(restored.zen_hands);
         app.toggle_zen_hands();
