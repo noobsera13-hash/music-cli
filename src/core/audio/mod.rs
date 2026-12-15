@@ -18,7 +18,7 @@ use ringbuf::HeapRb;
 use ringbuf::traits::{Observer, Producer, Split};
 use shared::{OutputSharedState, SharedOutput, TransitionStatus};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -90,7 +90,7 @@ pub struct AudioEngine {
     pub evt_rx: Receiver<AudioEvent>,
     shared_state: Arc<OutputSharedState>,
     snapshot_meta: Arc<std::sync::Mutex<SnapshotMeta>>,
-    radio_cancel: Option<Arc<AtomicBool>>,
+    active_stream: Option<HttpOpenOptions>,
     _control_thread: Option<JoinHandle<()>>,
 }
 
@@ -172,7 +172,7 @@ impl AudioEngine {
                 evt_rx,
                 shared_state,
                 snapshot_meta,
-                radio_cancel: None,
+                active_stream: None,
                 _control_thread: Some(handle),
             },
             analysis_cons,
@@ -189,7 +189,7 @@ impl AudioEngine {
             evt_rx,
             shared_state: Arc::new(OutputSharedState::new(volume)),
             snapshot_meta: Arc::new(std::sync::Mutex::new(SnapshotMeta::default())),
-            radio_cancel: None,
+            active_stream: None,
             _control_thread: None,
         };
         (engine, commands, events)
@@ -252,7 +252,7 @@ impl AudioEngine {
                 evt_rx,
                 shared_state,
                 snapshot_meta,
-                radio_cancel: None,
+                active_stream: None,
                 _control_thread: Some(thread),
             },
             pull,
@@ -315,42 +315,37 @@ impl AudioEngine {
         autoplay: bool,
         resume_ms: Option<u64>,
         request_id: RequestId,
-        stream_open: Option<HttpOpenOptions>,
+        retry_initial_403: bool,
     ) {
-        self.cancel_radio();
-        let stream_open = if matches!(playable.source, TrackSource::LiveStream { .. }) {
-            let cancel = Arc::new(AtomicBool::new(false));
-            self.radio_cancel = Some(cancel.clone());
-            Some(HttpOpenOptions {
-                cancel,
-                retry_initial_403: false,
-            })
-        } else {
-            stream_open
-        };
+        self.cancel_stream();
+        self.active_stream = matches!(
+            playable.source,
+            TrackSource::LiveStream { .. } | TrackSource::HttpVod { .. }
+        )
+        .then(|| HttpOpenOptions::new(retry_initial_403));
         let _ = self.cmd_tx.send(AudioCommand::Open {
             playable,
             autoplay,
             resume_ms,
             request_id,
-            stream_open,
+            stream_open: self.active_stream.clone(),
         });
     }
 
-    pub(crate) fn cancel_radio(&mut self) {
+    pub(crate) fn cancel_stream(&mut self) {
         // A stalled decoder cannot drain the command queue until its read returns.
-        if let Some(cancel) = self.radio_cancel.take() {
-            cancel.store(true, Ordering::Release);
+        if let Some(stream) = self.active_stream.take() {
+            stream.interrupt();
         }
     }
 
     pub fn stop(&mut self) {
-        self.cancel_radio();
+        self.cancel_stream();
         let _ = self.cmd_tx.send(AudioCommand::Stop);
     }
 
     pub fn shutdown(&mut self) {
-        self.cancel_radio();
+        self.cancel_stream();
         let _ = self.cmd_tx.send(AudioCommand::Shutdown);
         if let Some(h) = self._control_thread.take() {
             let _ = h.join();
@@ -482,14 +477,14 @@ fn reconnect_track(
     format: &OutputFormatInfo,
     position: u64,
     icy_tx: Sender<String>,
-    radio_open: Option<&HttpOpenOptions>,
+    stream_open: Option<&HttpOpenOptions>,
 ) -> Result<(TrackDecoder, u64), decode::DecodeError> {
     let mut decoder = TrackDecoder::open_with_options(
         playable,
         format.sample_rate,
         format.channels,
         Some(icy_tx),
-        radio_open,
+        stream_open,
     )?;
     let position = if position > 0 && decoder.capabilities().seekable {
         decoder.seek_ms(position)?
@@ -524,7 +519,7 @@ fn run_control_loop(
     let mut output = initial_output;
     let mut current: Option<TrackDecoder> = None;
     let mut current_playable: Option<Playable> = None;
-    let mut radio_open: Option<HttpOpenOptions> = None;
+    let mut active_stream: Option<HttpOpenOptions> = None;
     let cancelled = |options: &Option<HttpOpenOptions>| {
         options
             .as_ref()
@@ -593,7 +588,7 @@ fn run_control_loop(
                     let capabilities = decoder.capabilities();
                     let source_format = decoder.source_format().clone();
                     active_track_id = Some(playable.track_id);
-                    radio_open = None;
+                    active_stream = None;
                     current_playable = Some(playable);
                     current = Some(decoder);
                     if let Ok(mut m) = meta.lock() {
@@ -726,7 +721,7 @@ fn run_control_loop(
                     }
 
                     let playing_track = current_playable.as_ref().filter(|_| {
-                        !cancelled(&radio_open)
+                        !cancelled(&active_stream)
                             && shared.ended_generation.load(Ordering::Acquire) != generation
                             && (current.is_some() || playing)
                     });
@@ -738,12 +733,12 @@ fn run_control_loop(
                                     opened.output.info(),
                                     resume_ms,
                                     icy_tx.clone(),
-                                    radio_open.as_ref(),
+                                    active_stream.as_ref(),
                                 )
                             })
                             .transpose();
                         match resumed {
-                            _ if cancelled(&radio_open) => Ok((opened, None, None)),
+                            _ if cancelled(&active_stream) => Ok((opened, None, None)),
                             Ok(resumed) => Ok((opened, resumed, None)),
                             Err(error) if reason.is_some() => Ok((opened, None, Some(error))),
                             Err(error) => Err(format!("Не удалось восстановить трек: {error}")),
@@ -908,7 +903,7 @@ fn run_control_loop(
                     shared.position_ms.store(0, Ordering::Release);
                     current = None;
                     current_playable = None;
-                    radio_open = None;
+                    active_stream = None;
                     primed = None;
                     pending_transition = None;
                     end_queued = false;
@@ -942,11 +937,10 @@ fn run_control_loop(
                     request_id,
                     stream_open,
                 } => {
-                    let is_radio = matches!(playable.source, TrackSource::LiveStream { .. });
-                    if is_radio && cancelled(&stream_open) {
+                    if cancelled(&stream_open) {
                         continue;
                     }
-                    radio_open = if is_radio { stream_open.clone() } else { None };
+                    active_stream = stream_open;
                     pending_seek = None;
                     active_request_id = request_id;
                     pending_transition = None;
@@ -967,7 +961,7 @@ fn run_control_loop(
                         out_info.sample_rate,
                         out_info.channels,
                         Some(icy_tx.clone()),
-                        stream_open.as_ref(),
+                        active_stream.as_ref(),
                     )
                     .and_then(|mut decoder| {
                         let decode_started = Instant::now();
@@ -998,7 +992,7 @@ fn run_control_loop(
                         }
                         Ok((decoder, position))
                     });
-                    if cancelled(&radio_open) {
+                    if cancelled(&active_stream) {
                         current = None;
                         current_playable = None;
                         continue;
@@ -1078,6 +1072,11 @@ fn run_control_loop(
                 .active_generation
                 .store(generation, Ordering::Release);
             match dec.seek_ms(target_ms) {
+                _ if cancelled(&active_stream) => {
+                    current = None;
+                    current_playable = None;
+                    continue;
+                }
                 Ok(actual_ms) => {
                     shared.position_ms.store(actual_ms, Ordering::Release);
                     let _ = evt_tx.send(AudioEvent::SeekCompleted {
@@ -1128,8 +1127,9 @@ fn run_control_loop(
                     Some(d) => d.next_block(generation),
                     None => break,
                 };
-                if cancelled(&radio_open) {
+                if cancelled(&active_stream) {
                     current = None;
+                    current_playable = None;
                     break;
                 }
                 match step {
@@ -1564,9 +1564,9 @@ mod tests {
         std::fs::remove_file(path).unwrap();
     }
 
-    fn stalled_radio(
-        send_headers: bool,
-        audio: Vec<u8>,
+    fn stalled_stream(
+        live: bool,
+        audio: Option<Vec<u8>>,
     ) -> (Playable, Receiver<()>, Sender<()>, JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/radio", listener.local_addr().unwrap());
@@ -1582,7 +1582,7 @@ mod tests {
                     break;
                 }
             }
-            if send_headers {
+            if let Some(audio) = audio {
                 socket
                     .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\n\r\n")
                     .unwrap();
@@ -1593,22 +1593,41 @@ mod tests {
             // deadline so a regression cannot leave the test blocked forever.
             let _ = release_rx.recv_timeout(Duration::from_secs(8));
         });
-        let radio = Playable {
-            track_id: 1,
-            source: TrackSource::LiveStream {
+        let source = if live {
+            TrackSource::LiveStream {
                 url,
                 station_name: "Fixture Radio".into(),
                 station_uuid: None,
-            },
-            title: "Fixture Radio".into(),
+            }
+        } else {
+            TrackSource::HttpVod {
+                url,
+                ext: "wav".into(),
+                headers: Vec::new(),
+                cover_url: None,
+            }
+        };
+        let stream = Playable {
+            track_id: 1,
+            source,
+            title: "Fixture Stream".into(),
             artist: String::new(),
             duration_ms: None,
         };
-        (radio, ready_rx, release, worker)
+        (stream, ready_rx, release, worker)
     }
 
     #[test]
     fn stalled_radio_can_switch_to_a_local_track_after_playing() {
+        switch_from_stalled_stream(true);
+    }
+
+    #[test]
+    fn stalled_http_track_can_switch_to_a_local_track_after_playing() {
+        switch_from_stalled_stream(false);
+    }
+
+    fn switch_from_stalled_stream(live: bool) {
         let fixture = TestLibrary::new();
         let wave = wave_fixture();
         let path = fixture.file("replacement.wav", &wave);
@@ -1617,25 +1636,28 @@ mod tests {
         let local_id = local.track_id;
 
         let (mut engine, mut pull) = AudioEngine::for_stream_test();
-        let (radio, sent, hold_open, server) = stalled_radio(true, wave[..44 + 96_000].to_vec());
-        engine.open(radio, true, None, 1, None);
+        let (stream, sent, hold_open, server) =
+            stalled_stream(live, Some(wave[..44 + 96_000].to_vec()));
+        engine.open(stream, true, None, 1, false);
         let timeout = Duration::from_secs(3);
         sent.recv_timeout(timeout).unwrap();
         let playback_deadline = Instant::now() + timeout;
         loop {
             if let Some(block) = pull() {
                 assert_eq!(block.track_id, 1);
-                if block.end_ms >= 500 {
+                if block.end_ms >= 900 {
                     break;
                 }
             } else {
                 std::thread::sleep(Duration::from_millis(1));
             }
-            assert!(Instant::now() < playback_deadline, "radio never played");
+            assert!(Instant::now() < playback_deadline, "stream never played");
         }
 
-        engine.open(local, true, None, 2, None);
-        let switch_deadline = Instant::now() + timeout;
+        // Let the decoder reach a blocking read on the incomplete WAV.
+        std::thread::sleep(Duration::from_millis(50));
+        engine.open(local, true, None, 2, false);
+        let switch_deadline = Instant::now() + Duration::from_secs(1);
         while !pull().is_some_and(|block| block.track_id == local_id) {
             assert!(Instant::now() < switch_deadline, "local track never played");
             std::thread::sleep(Duration::from_millis(1));
@@ -1646,16 +1668,29 @@ mod tests {
 
     #[test]
     fn stalled_radio_can_shutdown_before_headers_or_audio() {
-        for send_headers in [false, true] {
+        shutdown_stalled_stream(true);
+    }
+
+    #[test]
+    fn stalled_http_track_can_shutdown_before_headers_or_audio() {
+        shutdown_stalled_stream(false);
+    }
+
+    fn shutdown_stalled_stream(live: bool) {
+        for audio in [None, Some(Vec::new())] {
             let (mut engine, _) = AudioEngine::for_stream_test();
-            let (radio, sent, hold_open, server) = stalled_radio(send_headers, Vec::new());
-            engine.open(radio, true, None, 1, None);
+            let (stream, sent, hold_open, server) = stalled_stream(live, audio);
+            engine.open(stream, true, None, 1, false);
             let timeout = Duration::from_secs(3);
             sent.recv_timeout(timeout).unwrap();
+            std::thread::sleep(Duration::from_millis(50));
 
             let start = Instant::now();
             engine.shutdown();
-            assert!(start.elapsed() < timeout, "shutdown waited for the station");
+            assert!(
+                start.elapsed() < Duration::from_secs(1),
+                "shutdown waited for the server"
+            );
             drop(hold_open);
             server.join().unwrap();
         }
