@@ -303,10 +303,10 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
         .border_style(Style::new().fg(Color::Rgb(83, 106, 127)));
     let inner = block.inner(popup);
     frame.render_widget(block, popup);
-    let footer_rows = if matches!(screen, Screen::Details(_)) && inner.width < 80 {
-        2
-    } else {
-        1
+    let footer_rows = match (screen, inner.width) {
+        (Screen::Details(_), ..30) => 3,
+        (Screen::Details(_), ..80) => 2,
+        _ => 1,
     };
     let [body, footer] =
         Layout::vertical([Constraint::Min(0), Constraint::Length(footer_rows)]).areas(inner);
@@ -681,7 +681,7 @@ mod tests {
         press(&mut app, KeyCode::End);
         assert_eq!(app.playlists.selected_entry(), Some(6));
 
-        for width in [40, 56, 64, 80, 92, 126] {
+        for width in [32, 36, 40, 56, 64, 80, 92, 126] {
             let mut terminal = Terminal::new(TestBackend::new(width, 24)).unwrap();
             terminal
                 .draw(|frame| {

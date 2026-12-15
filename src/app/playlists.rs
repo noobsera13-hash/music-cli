@@ -485,6 +485,15 @@ impl App {
         }
     }
 
+    fn finish_playlist_download(&mut self, message: String) {
+        self.playlists.batch = None;
+        // A background download can finish while another dialog owns the input hint.
+        if matches!(self.playlists.screen, Some(Screen::Details(_))) {
+            self.playlists.message = Some(message.clone());
+        }
+        self.set_status(message);
+    }
+
     pub(super) fn poll_playlist_download(&mut self) {
         use crate::core::stream::batch::Event;
         let mut index_changed = false;
@@ -502,11 +511,7 @@ impl App {
                         self.persist_config();
                     }
                 }
-                Event::Failed(message) => {
-                    self.playlists.batch = None;
-                    self.playlists.message = Some(message.clone());
-                    self.set_status(message);
-                }
+                Event::Failed(message) => self.finish_playlist_download(message),
                 Event::Item(progress, path) => {
                     if let Some(batch) = &mut self.playlists.batch {
                         batch.progress = progress;
@@ -516,7 +521,6 @@ impl App {
                     }
                 }
                 Event::Done(progress, cancelled, error) => {
-                    self.playlists.batch = None;
                     let message = if cancelled {
                         format!("Загрузка отменена · {}", progress.label())
                     } else if let Some(error) = error {
@@ -524,8 +528,7 @@ impl App {
                     } else {
                         progress.label()
                     };
-                    self.playlists.message = Some(message.clone());
-                    self.set_status(message);
+                    self.finish_playlist_download(message);
                 }
             }
             if std::time::Instant::now() >= until {
@@ -704,6 +707,24 @@ mod tests {
                 .unwrap()
                 .contains("Shift+D")
         );
+    }
+
+    #[test]
+    fn background_download_keeps_the_open_editor_message() {
+        let fixture = TestLibrary::new();
+        let file = fixture.file("Test [ExampleId01].mp3", b"existing");
+        for folder in [fixture.0.clone(), file] {
+            let mut app = playlist_app();
+            app.start_playlist_download(0, folder);
+            app.playlists.screen = Some(Screen::SaveRemote);
+            app.playlists.message = Some("Введи название плейлиста".into());
+            drain_download(&mut app);
+            assert_eq!(
+                app.playlists.message.as_deref(),
+                Some("Введи название плейлиста")
+            );
+            assert!(app.status_msg.is_some());
+        }
     }
 
     #[test]
