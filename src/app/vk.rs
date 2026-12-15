@@ -1,7 +1,7 @@
 use super::App;
 use super::transport::OpenIntent;
 use crate::core::queue::{QueueEntryId, QueueSource};
-use crate::core::types::{Playable, RequestId, SourceTab};
+use crate::core::types::{Playable, RequestId};
 use crate::core::vk::api::OAUTH_SIGN_IN_URL;
 use crate::core::vk::model::{VkPlaylist, VkSection, VkTrackItem, VkUser};
 use crate::core::vk::worker::{VkRequest, VkResponse};
@@ -438,12 +438,7 @@ impl App {
                             self.pending_stream_meta = Some(meta);
                             self.send_playable(&entry, playable, intent);
                         }
-                        Err(err) => {
-                            self.set_status(&err);
-                            if self.active_tab == SourceTab::Vk {
-                                self.vk.error = Some(err);
-                            }
-                        }
+                        Err(err) => self.set_status(err),
                     }
                 }
                 VkResponse::AudioAdded(res) => match res {
@@ -463,6 +458,54 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::types::SourceTab;
+
+    #[test]
+    fn a_failed_vk_track_does_not_hide_the_list_or_block_the_next_selection() {
+        let (mut app, _, _) = App::for_test(Default::default());
+        let (requests, rx) = crossbeam_channel::unbounded();
+        let (tx, responses) = crossbeam_channel::unbounded();
+        app.vk_req_tx = requests;
+        app.vk_res_rx = responses;
+        app.active_tab = SourceTab::Vk;
+        app.vk.account = Some(VkUser {
+            uid: 1,
+            display_name: "Test".into(),
+        });
+        app.vk.my_tracks = (1..=2)
+            .map(|audio_id| VkTrackItem {
+                owner_id: 1,
+                audio_id,
+                title: format!("Track {audio_id}"),
+                artist: "Test".into(),
+                access_key: None,
+                duration_ms: None,
+                cover_url: None,
+                stream_url: None,
+                unavailable: false,
+            })
+            .collect();
+
+        app.vk_activate_selected();
+        let VkRequest::ResolveAudio { req_id, track } = rx.try_recv().unwrap() else {
+            panic!("expected a VK playback request");
+        };
+        tx.send(VkResponse::AudioResolved {
+            req_id,
+            track,
+            result: Err("Недоступен".into()),
+        })
+        .unwrap();
+        app.poll_vk();
+        assert_eq!(app.status_msg.as_ref().unwrap().0, "Недоступен");
+        assert_eq!(app.vk.visible_len(), 2);
+        app.move_vk_selection(1);
+        app.vk_activate_selected();
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(VkRequest::ResolveAudio { track, .. }) if track.audio_id == 2
+        ));
+    }
 
     #[test]
     fn stale_vk_replies_after_back_or_logout_are_ignored() {
