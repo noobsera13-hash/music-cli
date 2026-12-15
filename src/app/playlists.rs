@@ -228,29 +228,54 @@ impl App {
             Err(TryRecvError::Empty) => return,
             Err(TryRecvError::Disconnected) => Outcome::Failed("Импорт прервался".into()),
         };
+        self.finish_playlist_import(outcome);
+    }
+
+    fn finish_playlist_import(&mut self, outcome: Outcome) {
+        let state = &mut self.playlists;
+        // The import can finish after F7 was hidden and F9 opened a new draft.
+        let showing_progress = state.screen == Some(Screen::Progress);
         state.job = None;
         state.cancelling = false;
         self.hitboxes.invalidate();
         match outcome {
             Outcome::Saved(store) => {
-                state.selection = store.playlists.len().saturating_sub(1);
+                let index = store.playlists.len().saturating_sub(1);
+                let name = store.playlists.last().map(|p| p.name.clone());
                 state.store = state
                     .path
                     .as_deref()
                     .and_then(|path| Store::load(path).ok())
                     .unwrap_or(store);
-                if state.screen.is_some() {
+                state.selection = index.min(state.store.playlists.len().saturating_sub(1));
+                if !state
+                    .store
+                    .playlists
+                    .get(index)
+                    .is_some_and(|p| Some(&p.name) == name.as_ref())
+                {
+                    if showing_progress {
+                        state.screen = Some(Screen::Browse);
+                    }
+                    self.set_status("Список плейлистов изменился · F7 открыть");
+                    return;
+                }
+                if showing_progress {
                     state.open_details();
                 }
                 self.set_status("Плейлист сохранён · F7 открыть");
             }
             Outcome::Cancelled => {
-                state.screen = state.screen.map(|_| Screen::Browse);
+                if showing_progress {
+                    state.screen = Some(Screen::Browse);
+                }
                 self.set_status("Импорт отменён");
             }
             Outcome::Failed(message) => {
-                state.screen = state.screen.map(|_| Screen::Input);
-                state.message = Some(message.clone());
+                if showing_progress {
+                    state.screen = Some(Screen::Input);
+                    state.message = Some(message.clone());
+                }
                 self.set_status(message);
             }
         }
@@ -605,6 +630,41 @@ mod tests {
             assert!(Instant::now() < deadline, "download never finished");
             std::thread::sleep(Duration::from_millis(2));
         }
+    }
+
+    #[test]
+    fn finishing_a_hidden_import_never_replaces_the_save_track_dialog() {
+        let mut app = playlist_app();
+        app.playlists.screen = Some(Screen::SaveRemote);
+        app.playlists.input.set("Draft name");
+        app.playlists.pending_remote = Some(youtube_entry());
+        app.playlists.message = Some("Draft message".into());
+        let store = std::mem::take(&mut app.playlists.store);
+        for outcome in [
+            Outcome::Saved(store),
+            Outcome::Cancelled,
+            Outcome::Failed("Import error".into()),
+        ] {
+            app.finish_playlist_import(outcome);
+            assert!(app.playlists.screen == Some(Screen::SaveRemote));
+            assert_eq!(app.playlists.input.as_str(), "Draft name");
+            assert_eq!(app.playlists.message.as_deref(), Some("Draft message"));
+            assert!(app.playlists.pending_remote.is_some());
+        }
+    }
+
+    #[test]
+    fn replacing_the_store_during_import_does_not_open_a_stale_row() {
+        let fixture = TestLibrary::new();
+        let mut app = playlist_app();
+        app.playlists.path =
+            Some(fixture.file("playlists.json", br#"{"version":1,"playlists":[]}"#));
+        app.playlists.screen = Some(Screen::Progress);
+        let store = std::mem::take(&mut app.playlists.store);
+        app.finish_playlist_import(Outcome::Saved(store));
+        assert!(app.playlists.screen == Some(Screen::Browse));
+        assert!(app.playlists.store.playlists.is_empty());
+        assert_eq!(app.playlists.selection, 0);
     }
 
     #[test]
