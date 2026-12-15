@@ -1322,6 +1322,46 @@ mod tests {
     }
 
     #[test]
+    fn next_can_leave_live_radio_for_an_explicitly_queued_track() {
+        use crate::core::ytm::model::{YtmItem, YtmShelf};
+        let (mut app, audio, _) = App::for_test(AppConfig::default());
+        let (requested, prefetched) = workers(&mut app);
+        app.config.repeat = RepeatMode::All;
+        app.switch_tab(SourceTab::Radio);
+        app.play_current_tab_selection();
+        assert!(matches!(
+            audio.try_recv(),
+            Ok(AudioCommand::PrimeNext { .. })
+        ));
+        let (_, playing) = opened(&mut app, &audio);
+        playing_snapshot(&mut app, playing);
+        assert!(!app.media_snapshot().can_next);
+
+        let (id, QueueSource::Ytm(item)) = ytm("SampleID003") else {
+            unreachable!()
+        };
+        app.active_tab = SourceTab::YouTube;
+        app.ytm.current.page.shelves = vec![YtmShelf {
+            title: "Test".into(),
+            items: vec![YtmItem::Track {
+                video_id: item.id.clone(),
+                item,
+                radio: None,
+                occurrence: None,
+            }],
+            continuation: None,
+        }];
+        app.add_remote_track(true);
+        assert_eq!(app.queue.track_ids(), [playing, id]);
+        assert!(app.media_snapshot().can_next);
+        assert!(prefetched.is_empty());
+        assert!(app.queue.next(RepeatMode::One, true).is_none());
+        app.media_command(Command::Next);
+        assert_eq!(app.queue.current().unwrap().track_id, id);
+        assert_eq!(requested.try_recv().unwrap().item.id, "SampleID003");
+    }
+
+    #[test]
     fn radio_clears_the_prime_and_rejects_previous_gapless_transition() {
         let fixture = TestLibrary::new();
         let local = fixture.track("first.mp3");

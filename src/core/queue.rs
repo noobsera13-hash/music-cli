@@ -119,7 +119,9 @@ impl QueueState {
     pub fn next(&self, repeat: RepeatMode, eof: bool) -> Option<usize> {
         let current = self.position?;
         if matches!(self.current()?.source, QueueSource::Radio(_)) {
-            return None;
+            // A live stream has no predictable end. Only a manual skip can
+            // advance to tracks the listener explicitly queued behind it.
+            return (!eof && self.remaining() > 0).then_some(current + 1);
         }
         if eof && repeat == RepeatMode::One {
             return Some(current);
