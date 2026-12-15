@@ -28,6 +28,7 @@ use crate::core::fft::AudioAnalyzer;
 use crate::core::library::{LibraryEvent, index::deduplicate_roots};
 use crate::core::lyrics::{LyricsLoaded, LyricsRequest, LyricsState, spawn_lyrics_worker};
 use crate::core::queue::{QueueSource, QueueState};
+use crate::core::stream::radio;
 use crate::core::stream::youtube::{
     CancelOnDrop, ResolveRequest, ResolveResponse, StreamRequest, StreamResult, spawn_resolver,
     spawn_stream_worker,
@@ -43,7 +44,7 @@ use crate::ui::hitboxes::HitboxRegistry;
 use crate::ui::settings::SettingsState;
 use crate::ui::text_input::TextField;
 use crossbeam_channel::{Receiver, Sender};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -158,7 +159,7 @@ pub struct App {
     pub radio_stations: Vec<RadioStation>,
     pub radio_selected: usize,
     pub radio_scroll: usize,
-    pub radio_busy: bool,
+    pub radio_lookup: Option<radio::CatalogSearch>,
     pub radio_loaded_once: bool,
     pub stream_now_playing: Option<TrackMeta>,
     discord: DiscordPresence,
@@ -363,7 +364,7 @@ impl App {
             radio_stations: Vec::new(),
             radio_selected: 0,
             radio_scroll: 0,
-            radio_busy: false,
+            radio_lookup: None,
             radio_loaded_once: false,
             stream_now_playing: None,
             discord: DiscordPresence::default(),
@@ -468,6 +469,7 @@ impl App {
         self.poll_vk();
         self.poll_playlist_import();
         self.poll_playlist_download();
+        self.poll_radio_search();
         self.snapshot = self.audio.snapshot();
         self.refresh_pause_request();
         while let Ok(response) = self.catalog_rx.try_recv() {
@@ -477,7 +479,7 @@ impl App {
             self.handle_resolve(response);
         }
 
-        // Downloads, helper installation and station discovery run on the auxiliary lane.
+        // Downloads and helper installation run on the auxiliary lane.
         let mut refresh_library = false;
         while let Ok(res) = self.stream_res_rx.try_recv() {
             match res {
@@ -528,32 +530,9 @@ impl App {
                     self.ytm.playback_error = None;
                     self.set_status("yt-dlp установлен");
                 }
-                StreamResult::RadioSearchDone(stations) => {
-                    self.radio_busy = false;
-                    self.radio_loaded_once = true;
-                    // Put user favorites first, then search results (deduped by uuid)
-                    let mut combined = self.config.favorite_stations.clone();
-                    let fav_ids: HashSet<String> =
-                        combined.iter().map(|s| s.uuid.clone()).collect();
-                    for s in stations {
-                        if !fav_ids.contains(&s.uuid) {
-                            combined.push(s);
-                        }
-                    }
-                    for station in &mut combined {
-                        station.name = redact(&station.name);
-                    }
-                    self.radio_stations = combined;
-                    self.radio_selected = 0;
-                    self.radio_scroll = 0;
-                }
                 StreamResult::YtHelperFailed(message) => {
                     self.ytm.helper_installing = false;
                     self.ytm.helper_error = Some(redact(&message));
-                    self.set_status(message);
-                }
-                StreamResult::RadioSearchFailed(message) => {
-                    self.radio_busy = false;
                     self.set_status(message);
                 }
             }
@@ -1067,13 +1046,8 @@ impl App {
         if self.active_tab == SourceTab::YouTube {
             self.start_ytm_browser();
         }
-        if self.active_tab == SourceTab::Radio && !self.radio_loaded_once && !self.radio_busy {
-            self.radio_busy = self
-                .stream_req_tx
-                .try_send(StreamRequest::RadioSearch {
-                    query: String::new(),
-                })
-                .is_ok();
+        if self.active_tab == SourceTab::Radio && !self.radio_loaded_once {
+            self.search_radio(String::new());
         }
         if self.active_tab == SourceTab::Yandex {
             self.init_ym_tab();
@@ -1094,18 +1068,52 @@ impl App {
         match self.active_tab {
             SourceTab::Local => self.play_selected(),
             SourceTab::YouTube => self.submit_ytm_search(),
-            SourceTab::Radio => {
-                let q = self.search_field().as_str().trim().to_string();
-                self.radio_busy = true;
-                let _ = self
-                    .stream_req_tx
-                    .try_send(StreamRequest::RadioSearch { query: q });
-            }
+            SourceTab::Radio => self.search_radio(self.radio_search.as_str().trim().to_owned()),
             SourceTab::Yandex => self.submit_ym_search(),
             SourceTab::SoundCloud => self.submit_sc_search(),
             SourceTab::Spotify => self.submit_spotify_search(),
             SourceTab::Vk => self.submit_vk_search(),
         }
+    }
+
+    fn search_radio(&mut self, query: String) {
+        self.radio_lookup = None;
+        self.radio_loaded_once = true;
+        self.radio_selected = 0;
+        self.radio_scroll = 0;
+        self.hitboxes.invalidate();
+        let favorites = &self.config.favorite_stations;
+        if let Some(station) = radio::direct_station(&query, favorites) {
+            self.radio_stations = vec![station];
+            return;
+        }
+        self.radio_stations = radio::local_stations(&query, favorites);
+        if !query.is_empty() {
+            match radio::CatalogSearch::spawn(query) {
+                Ok(search) => self.radio_lookup = Some(search),
+                Err(_) => self.set_status("Не удалось запустить поиск радиостанций"),
+            }
+        }
+    }
+
+    fn poll_radio_search(&mut self) {
+        let Some(search) = &self.radio_lookup else {
+            return;
+        };
+        let result = match search.result.try_recv() {
+            Ok(result) => result,
+            Err(crossbeam_channel::TryRecvError::Empty) => return,
+            Err(crossbeam_channel::TryRecvError::Disconnected) => {
+                Err("Поиск радио прервался".into())
+            }
+        };
+        self.radio_lookup = None;
+        match result {
+            Ok(stations) => radio::append_unique(&mut self.radio_stations, stations),
+            Err(message) if self.active_tab == SourceTab::Radio => self.set_status(message),
+            Err(_) => {}
+        }
+        self.hitboxes.invalidate();
     }
 
     pub fn play_current_tab_selection(&mut self) {
@@ -1665,6 +1673,44 @@ mod tests {
     use crate::core::types::{AnalysisConsumer, GlyphPalette, OutputFormatInfo};
     use ringbuf::traits::{Producer, Split};
     use std::fs;
+
+    #[test]
+    fn radio_defaults_and_direct_links_do_not_wait_for_the_youtube_worker() {
+        let mut config = AppConfig::default();
+        let favorite = crate::core::stream::radio::curated_stations().remove(2);
+        config.favorite_stations.push(favorite.clone());
+        let (mut app, _audio, _) = App::for_test(config);
+        let (tx, requests) = crossbeam_channel::bounded(1);
+        app.stream_req_tx = tx;
+        app.switch_tab(SourceTab::Radio);
+        assert_eq!(app.radio_stations.first(), Some(&favorite));
+        assert_eq!(
+            app.radio_stations
+                .iter()
+                .filter(|s| s.uuid == favorite.uuid)
+                .count(),
+            1
+        );
+
+        let url = "https://radio.example/live?token=private";
+        app.search_field_mut().set(url);
+        app.submit_search();
+        assert_eq!(app.radio_stations.len(), 1);
+        let station = &app.radio_stations[app.radio_selected];
+        assert_eq!(station.url_resolved, url);
+        assert!(!station.name.contains("private"));
+        app.play_current_tab_selection();
+        let QueueSource::Radio(meta) = &app.queue.current().unwrap().source else {
+            panic!("expected a radio station");
+        };
+        assert!(
+            matches!(&meta.source, TrackSource::LiveStream { url: playing, .. } if playing == url)
+        );
+        assert!(requests.is_empty());
+        app.search_field_mut().clear();
+        app.submit_search();
+        assert_eq!(app.radio_stations.first(), Some(&favorite));
+    }
 
     struct TestConfigFile(PathBuf);
 

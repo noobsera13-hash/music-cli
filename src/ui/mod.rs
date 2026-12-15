@@ -202,7 +202,7 @@ fn draw_source_header(frame: &mut Frame, app: &mut App, area: Rect) {
             "Загрузка…".into()
         }
         SourceTab::YouTube => app.ytm.current.grid_len().to_string(),
-        SourceTab::Radio if app.radio_busy => "Загрузка…".into(),
+        SourceTab::Radio if app.radio_lookup.is_some() => "Загрузка…".into(),
         SourceTab::Radio => app.radio_stations.len().to_string(),
         SourceTab::Yandex if app.ym.is_busy() => "Загрузка…".into(),
         SourceTab::Yandex => app.ym.visible_len().to_string(),

@@ -362,7 +362,7 @@ fn draw_local_list(frame: &mut Frame, app: &mut App, area: Rect) {
 
 fn draw_radio_list(frame: &mut Frame, app: &mut App, area: Rect) {
     if app.radio_stations.is_empty() {
-        let msg = if app.radio_busy {
+        let msg = if app.radio_lookup.is_some() {
             "загружаю станции с radio-browser.info..."
         } else {
             "нажми / чтобы найти радио (lofi, rock, synthwave) или вставить прямой url"

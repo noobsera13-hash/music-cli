@@ -1,5 +1,7 @@
 use crate::core::types::RadioStation;
+use crossbeam_channel::{Receiver, bounded};
 use serde::Deserialize;
+use std::collections::HashSet;
 use std::time::Duration;
 use url::Url;
 
@@ -212,44 +214,94 @@ pub fn curated_stations() -> Vec<RadioStation> {
         .collect()
 }
 
-pub fn search_radio_stations(query: &str) -> Result<Vec<RadioStation>, String> {
-    let q = query.trim();
-
-    // Default open: curated high-quality music stations (no spam)
-    if q.is_empty() {
-        return Ok(curated_stations());
+pub fn direct_station(query: &str, favorites: &[RadioStation]) -> Option<RadioStation> {
+    let (scheme, _) = query.split_once("://")?;
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return None;
     }
-
-    // Direct stream URL entered by user
-    if q.starts_with("http://") || q.starts_with("https://") {
-        return Ok(vec![RadioStation {
-            uuid: format!("direct:{q}"),
-            name: crate::core::diagnostics::redact(q),
-            url_resolved: q.to_string(),
-            country: "URL".to_string(),
-            codec: "STREAM".to_string(),
-            bitrate: 0,
-            tags: "прямой поток".to_string(),
-        }]);
+    if let Some(station) = favorites.iter().find(|s| s.url_resolved == query) {
+        let mut station = station.clone();
+        station.name = crate::core::diagnostics::redact(&station.name);
+        return Some(station);
     }
+    Some(RadioStation {
+        uuid: format!("direct:{query}"),
+        name: crate::core::diagnostics::redact(query),
+        url_resolved: query.to_owned(),
+        country: "URL".into(),
+        codec: "STREAM".into(),
+        bitrate: 0,
+        tags: "прямой поток".into(),
+    })
+}
 
-    // First match locally in curated list, then query radio-browser.info sorted by real clickcount
-    let q_lower = q.to_lowercase();
-    let mut results: Vec<RadioStation> = curated_stations()
-        .into_iter()
+pub fn local_stations(query: &str, favorites: &[RadioStation]) -> Vec<RadioStation> {
+    let query = query.to_lowercase();
+    let mut stations = Vec::new();
+    let matches = favorites
+        .iter()
+        .cloned()
+        .chain(curated_stations())
         .filter(|s| {
-            s.name.to_lowercase().contains(&q_lower) || s.tags.to_lowercase().contains(&q_lower)
-        })
-        .collect();
+            query.is_empty()
+                || s.name.to_lowercase().contains(&query)
+                || s.tags.to_lowercase().contains(&query)
+        });
+    append_unique(&mut stations, matches);
+    stations
+}
 
-    let agent = ureq::Agent::config_builder()
-        .proxy(None)
-        .middleware(crate::core::proxy::route)
-        .timeout_global(Some(Duration::from_secs(8)))
-        .user_agent("term-player/0.1 (https://github.com/local/term-player)")
-        .build()
-        .new_agent();
+pub fn append_unique(
+    stations: &mut Vec<RadioStation>,
+    matches: impl IntoIterator<Item = RadioStation>,
+) {
+    let mut ids: HashSet<_> = stations.iter().map(|s| s.uuid.clone()).collect();
+    let mut urls: HashSet<_> = stations.iter().map(|s| s.url_resolved.clone()).collect();
+    for mut station in matches {
+        if ids.contains(&station.uuid) || urls.contains(&station.url_resolved) {
+            continue;
+        }
+        ids.insert(station.uuid.clone());
+        urls.insert(station.url_resolved.clone());
+        station.name = crate::core::diagnostics::redact(&station.name);
+        stations.push(station);
+    }
+}
 
+// Each query owns its response channel. Replacing it discards late results and
+// interrupts the previous HTTP request without blocking the YouTube worker.
+pub struct CatalogSearch {
+    agent: ureq::Agent,
+    pub result: Receiver<Result<Vec<RadioStation>, String>>,
+}
+
+impl CatalogSearch {
+    pub fn spawn(query: String) -> std::io::Result<Self> {
+        let agent = ureq::Agent::config_builder()
+            .proxy(None)
+            .middleware(crate::core::proxy::route)
+            .timeout_global(Some(Duration::from_secs(8)))
+            .user_agent(concat!("music-cli/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .new_agent();
+        let worker = agent.clone();
+        let (sender, result) = bounded(1);
+        std::thread::Builder::new()
+            .name("radio-catalog".into())
+            .spawn(move || {
+                let _ = sender.send(search_catalog(&worker, &query));
+            })?;
+        Ok(Self { agent, result })
+    }
+}
+
+impl Drop for CatalogSearch {
+    fn drop(&mut self) {
+        self.agent.clone().shutdown();
+    }
+}
+
+fn search_catalog(agent: &ureq::Agent, query: &str) -> Result<Vec<RadioStation>, String> {
     let mut last_err = String::from("Нет ответа от radio-browser.info");
     for base in RADIO_SERVERS {
         let Ok(mut u) = Url::parse(&format!("{base}/json/stations/search")) else {
@@ -257,7 +309,7 @@ pub fn search_radio_stations(query: &str) -> Result<Vec<RadioStation>, String> {
         };
         {
             let mut pairs = u.query_pairs_mut();
-            pairs.append_pair("name", q);
+            pairs.append_pair("name", query);
             pairs.append_pair("limit", "40");
             pairs.append_pair("order", "clickcount");
             pairs.append_pair("reverse", "true");
@@ -268,6 +320,7 @@ pub fn search_radio_stations(query: &str) -> Result<Vec<RadioStation>, String> {
         match agent.get(u.as_str()).call() {
             Ok(mut resp) => {
                 if let Ok(raw_list) = resp.body_mut().read_json::<Vec<RawStation>>() {
+                    let mut results = Vec::new();
                     for s in raw_list {
                         if s.hls.unwrap_or(0) != 0 {
                             continue;
@@ -280,18 +333,19 @@ pub fn search_radio_stations(query: &str) -> Result<Vec<RadioStation>, String> {
                         if name.is_empty() {
                             continue;
                         }
-                        let uuid = s.stationuuid.unwrap_or_else(|| url.clone());
-                        if !results.iter().any(|r| r.url_resolved == url) {
-                            results.push(RadioStation {
-                                uuid,
-                                name,
-                                url_resolved: url,
-                                country: s.countrycode.unwrap_or_default(),
-                                codec: s.codec.unwrap_or_else(|| "MP3".into()),
-                                bitrate: s.bitrate.unwrap_or(0),
-                                tags: s.tags.unwrap_or_default(),
-                            });
-                        }
+                        let uuid = s
+                            .stationuuid
+                            .filter(|id| !id.is_empty())
+                            .unwrap_or_else(|| url.clone());
+                        results.push(RadioStation {
+                            uuid,
+                            name,
+                            url_resolved: url,
+                            country: s.countrycode.unwrap_or_default(),
+                            codec: s.codec.unwrap_or_else(|| "MP3".into()),
+                            bitrate: s.bitrate.unwrap_or(0),
+                            tags: s.tags.unwrap_or_default(),
+                        });
                     }
                     return Ok(results);
                 }
@@ -302,8 +356,46 @@ pub fn search_radio_stations(query: &str) -> Result<Vec<RadioStation>, String> {
         }
     }
 
-    if !results.is_empty() {
-        return Ok(results);
-    }
     Err(format!("Радио-каталог недоступен: {last_err}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{app::App, config::AppConfig, core::types::SourceTab};
+
+    #[test]
+    fn radio_lookup_keeps_local_matches_and_drops_superseded_results() {
+        let mut favorite = curated_stations().remove(0);
+        favorite.name = "My station".into();
+        favorite.tags = "TestTag".into();
+        let favorites = vec![favorite.clone(), curated_stations().remove(1)];
+        let mut stations = local_stations("testTAG", &favorites);
+        assert_eq!(stations, [favorite.clone()]);
+        let mut duplicate = favorite.clone();
+        duplicate.uuid = "other-id".into();
+        append_unique(
+            &mut stations,
+            [duplicate, favorite.clone(), favorites[1].clone()],
+        );
+        assert_eq!(stations, favorites);
+
+        let (mut app, _, _) = App::for_test(AppConfig::default());
+        app.switch_tab(SourceTab::Radio);
+        let (sender, result) = bounded(1);
+        app.radio_lookup = Some(CatalogSearch {
+            agent: ureq::agent(),
+            result,
+        });
+        sender.send(Ok(stations)).unwrap();
+        app.search_field_mut().set("HTTPS://example.org/live");
+        app.submit_search();
+        app.tick(0.0);
+        assert!(app.radio_lookup.is_none());
+        assert_eq!(app.radio_stations.len(), 1);
+        assert_eq!(
+            app.radio_stations[0].url_resolved,
+            "HTTPS://example.org/live"
+        );
+    }
 }
