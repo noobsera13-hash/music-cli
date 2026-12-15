@@ -24,15 +24,17 @@ pub enum EntryFilter {
     All,
     Local,
     YouTube,
+    Remote,
     Missed,
 }
 
 impl EntryFilter {
-    pub fn next(self) -> Self {
+    pub fn next(self, has_remote: bool) -> Self {
         match self {
             Self::All => Self::Local,
             Self::Local => Self::YouTube,
-            Self::YouTube => Self::Missed,
+            Self::YouTube if has_remote => Self::Remote,
+            Self::YouTube | Self::Remote => Self::Missed,
             Self::Missed => Self::All,
         }
     }
@@ -43,6 +45,13 @@ impl EntryFilter {
             (Self::All, _)
                 | (Self::Local, Resolution::Local(_))
                 | (Self::YouTube, Resolution::YouTube(_))
+                | (
+                    Self::Remote,
+                    Resolution::Yandex(_)
+                        | Resolution::SoundCloud(_)
+                        | Resolution::Spotify(_)
+                        | Resolution::Vk(_)
+                )
                 | (Self::Missed, Resolution::Missed(_))
         )
     }
@@ -59,6 +68,7 @@ pub struct PlaylistState {
     pub batch: Option<crate::core::stream::batch::Batch>,
     pub selection: usize,
     pub filter: EntryFilter,
+    pub counts: imported::Counts,
     pub visible_entries: Vec<usize>,
     /// Position in `visible_entries`, which maps each displayed row to the stored playlist.
     pub entry: usize,
@@ -123,6 +133,11 @@ impl PlaylistState {
     }
 
     fn open_details(&mut self) {
+        let Some(playlist) = self.store.playlists.get(self.selection) else {
+            self.screen = Some(Screen::Browse);
+            return;
+        };
+        self.counts = playlist.counts();
         self.screen = Some(Screen::Details(self.selection));
         self.set_filter(EntryFilter::All);
     }
@@ -156,7 +171,7 @@ impl App {
         let state = &mut self.playlists;
         let input = state.input.path_on_submit();
         if input.is_empty() || input.len() > 8192 {
-            state.message = Some("Вставь ссылку Spotify или путь к файлу (до 8192 байт)".into());
+            state.message = Some("Вставь ссылку или путь к файлу (до 8192 байт)".into());
             return;
         }
         let Some(path) = state.path.clone() else {
@@ -201,15 +216,8 @@ impl App {
     }
 
     pub fn open_selected_playlist(&mut self) {
-        if self
-            .playlists
-            .store
-            .playlists
-            .get(self.playlists.selection)
-            .is_some()
-        {
-            self.playlists.open_details();
-        }
+        self.playlists.open_details();
+        self.hitboxes.invalidate();
     }
 
     pub(super) fn poll_playlist_import(&mut self) {
