@@ -8,7 +8,9 @@ mod win32;
 use crossbeam_channel::Sender;
 use crossbeam_channel::{Receiver, bounded, unbounded};
 use std::io::IsTerminal;
-use std::path::{Path, PathBuf};
+#[cfg(any(test, target_os = "linux"))]
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -90,6 +92,7 @@ impl Snapshot {
     }
 }
 
+#[cfg(any(test, target_os = "linux"))]
 pub fn file_uri(path: &Path) -> Option<String> {
     url::Url::from_file_path(path).ok().map(String::from)
 }

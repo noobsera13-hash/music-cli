@@ -225,7 +225,7 @@ impl App {
         app.library_startup = library_startup;
         app.ytm.capabilities.checking = app
             .stream_req_tx
-            .try_send(StreamRequest::YtProbeHelper)
+            .try_send(StreamRequest::ProbeHelper)
             .is_ok();
         app.config_save_error = config_error;
         app.local.download_dir = Some(crate::config::app_data_dir().join("downloads"));
@@ -483,7 +483,7 @@ impl App {
         let mut refresh_library = false;
         while let Ok(res) = self.stream_res_rx.try_recv() {
             match res {
-                StreamResult::YtDownload {
+                StreamResult::Download {
                     generation,
                     job,
                     result,
@@ -522,15 +522,15 @@ impl App {
                         }
                     }
                 }
-                StreamResult::YtHelperProbed(capabilities) => self.ytm.capabilities = capabilities,
-                StreamResult::YtHelperInstalled(capabilities) => {
+                StreamResult::HelperProbed(capabilities) => self.ytm.capabilities = capabilities,
+                StreamResult::HelperInstalled(capabilities) => {
                     self.ytm.helper_installing = false;
                     self.ytm.helper_error = None;
                     self.ytm.capabilities = capabilities;
                     self.ytm.playback_error = None;
                     self.set_status("yt-dlp установлен");
                 }
-                StreamResult::YtHelperFailed(message) => {
+                StreamResult::HelperFailed(message) => {
                     self.ytm.helper_installing = false;
                     self.ytm.helper_error = Some(redact(&message));
                     self.set_status(message);
@@ -1199,10 +1199,10 @@ impl App {
         let cancel = CancelOnDrop::default();
         if self
             .stream_req_tx
-            .try_send(StreamRequest::YtDownload {
+            .try_send(StreamRequest::Download {
                 session: self.ytm.account.session.clone(),
                 generation: self.ytm.session_generation,
-                item,
+                item: Box::new(item),
                 dest_dir,
                 refresh_tags,
                 fallback_dir,
@@ -1246,7 +1246,7 @@ impl App {
         self.ytm.helper_error = None;
         if self
             .stream_req_tx
-            .try_send(StreamRequest::YtInstallHelper)
+            .try_send(StreamRequest::InstallHelper)
             .is_ok()
         {
             self.ytm.helper_installing = true;
@@ -1649,7 +1649,7 @@ impl App {
         if let Some((job, _)) = &self.ytm.download {
             let deadline = Instant::now() + std::time::Duration::from_secs(1);
             while let Ok(result) = self.stream_res_rx.recv_deadline(deadline) {
-                if matches!(result, StreamResult::YtDownload { job: finished, .. } if finished == *job)
+                if matches!(result, StreamResult::Download { job: finished, .. } if finished == *job)
                 {
                     break;
                 }

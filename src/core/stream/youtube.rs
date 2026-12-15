@@ -23,8 +23,8 @@ pub const YT_DLP_BIN_NAME: &str = "yt-dlp";
 
 #[derive(Clone)]
 pub enum StreamRequest {
-    YtDownload {
-        item: YtTrackItem,
+    Download {
+        item: Box<YtTrackItem>,
         dest_dir: PathBuf,
         refresh_tags: bool,
         fallback_dir: Option<PathBuf>,
@@ -33,20 +33,20 @@ pub enum StreamRequest {
         job: u64,
         cancel: Arc<AtomicBool>,
     },
-    YtProbeHelper,
-    YtInstallHelper,
+    ProbeHelper,
+    InstallHelper,
 }
 
 #[derive(Debug, Clone)]
 pub enum StreamResult {
-    YtDownload {
+    Download {
         generation: u64,
         job: u64,
         result: Result<DownloadedFile, String>,
     },
-    YtHelperProbed(YtmCapabilities),
-    YtHelperInstalled(YtmCapabilities),
-    YtHelperFailed(String),
+    HelperProbed(YtmCapabilities),
+    HelperInstalled(YtmCapabilities),
+    HelperFailed(String),
 }
 
 #[derive(Debug, Clone)]
@@ -89,7 +89,7 @@ pub fn spawn_stream_worker() -> (Sender<StreamRequest>, Receiver<StreamResult>) 
         .spawn(move || {
             while let Ok(req) = req_rx.recv() {
                 let res = match req {
-                    StreamRequest::YtDownload {
+                    StreamRequest::Download {
                         item,
                         dest_dir,
                         refresh_tags,
@@ -115,7 +115,7 @@ pub fn spawn_stream_worker() -> (Sender<StreamRequest>, Receiver<StreamResult>) 
                                 } else {
                                     yt_download(&item, &dest_dir, &session, &cancelled)
                                 };
-                                let _ = tx.send(StreamResult::YtDownload {
+                                let _ = tx.send(StreamResult::Download {
                                     generation,
                                     job,
                                     result,
@@ -124,19 +124,19 @@ pub fn spawn_stream_worker() -> (Sender<StreamRequest>, Receiver<StreamResult>) 
                         if spawn.is_ok() {
                             continue;
                         }
-                        StreamResult::YtDownload {
+                        StreamResult::Download {
                             generation,
                             job,
                             result: Err("Не удалось запустить скачивание".into()),
                         }
                     }
-                    StreamRequest::YtProbeHelper => StreamResult::YtHelperProbed(
+                    StreamRequest::ProbeHelper => StreamResult::HelperProbed(
                         helper_capabilities(false).unwrap_or_else(|error| YtmCapabilities {
                             probe_error: Some(error.message()),
                             ..YtmCapabilities::default()
                         }),
                     ),
-                    StreamRequest::YtInstallHelper => install_yt_dlp_helper(),
+                    StreamRequest::InstallHelper => install_yt_dlp_helper(),
                 };
                 let _ = res_tx.send(res);
             }
@@ -429,14 +429,13 @@ fn yt_resolve(
     });
 
     let mut updated = item.clone();
-    if updated.artist == "YouTube" || updated.artist == "YouTube Music" {
-        if let Some(a) = v
+    if matches!(updated.artist.as_str(), "YouTube" | "YouTube Music")
+        && let Some(a) = v
             .get("artist")
             .and_then(Value::as_str)
             .or_else(|| v["uploader"].as_str())
-        {
-            updated.artist = a.replace(" - Topic", "");
-        }
+    {
+        updated.artist = a.replace(" - Topic", "");
     }
     if updated.title.starts_with("YouTube · ")
         && let Some(title) = v["title"].as_str()
@@ -675,17 +674,17 @@ fn download_with_helper(
 
 fn install_yt_dlp_helper() -> StreamResult {
     if cfg!(target_os = "android") {
-        return StreamResult::YtHelperFailed(
+        return StreamResult::HelperFailed(
             "Установи или обнови yt-dlp в Termux: python -m pip install -U 'yt-dlp[default]'"
                 .into(),
         );
     }
     if let Err(error) = super::youtube_install::install() {
-        return StreamResult::YtHelperFailed(error.message().into());
+        return StreamResult::HelperFailed(error.message().into());
     }
     match helper_capabilities(true) {
-        Ok(capabilities) => StreamResult::YtHelperInstalled(capabilities),
-        Err(error) => StreamResult::YtHelperFailed(error.message().into()),
+        Ok(capabilities) => StreamResult::HelperInstalled(capabilities),
+        Err(error) => StreamResult::HelperFailed(error.message().into()),
     }
 }
 

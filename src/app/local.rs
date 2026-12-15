@@ -681,7 +681,7 @@ mod tests {
         let (results, receiver) = bounded(1);
         app.stream_res_rx = receiver;
         results
-            .send(StreamResult::YtDownload {
+            .send(StreamResult::Download {
                 generation,
                 job: 1,
                 result: Ok(DownloadedFile {
