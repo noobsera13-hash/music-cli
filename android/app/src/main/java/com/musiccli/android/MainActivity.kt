@@ -47,6 +47,7 @@ class MainActivity : ComponentActivity() {
             val library by model.localState.collectAsStateWithLifecycle()
             val ytm by model.ytmState.collectAsStateWithLifecycle()
             val playback by model.player.state.collectAsStateWithLifecycle()
+            val preferences by model.mobile.preferences.collectAsStateWithLifecycle()
             var audioRequested by rememberSaveable { mutableStateOf(false) }
             var notificationsDismissed by rememberSaveable { mutableStateOf(false) }
             val audioLauncher = rememberLauncherForActivityResult(
@@ -57,7 +58,7 @@ class MainActivity : ComponentActivity() {
             ) { notificationsDismissed = true }
 
             BackHandler(enabled = tab != UiTab.Local) { model.selectTab(UiTab.Local) }
-            TerminalTheme {
+            TerminalTheme(preferences.retro) {
                 MusicCliApp(
                     model = model,
                     tab = tab,

@@ -82,7 +82,7 @@ internal class LocalLibraryRepository(context: Context) {
 
     private companion object {
         val albumArt: Uri = Uri.parse("content://media/external/audio/albumart")
-        val formats = setOf("flac", "mp3", "wav", "ogg", "opus", "m4a", "aac")
+        val formats = setOf("flac", "mp3", "wav", "ogg", "opus", "m4a", "aac", "webm")
         val mimeFormats = mapOf(
             "audio/flac" to "flac", "audio/x-flac" to "flac",
             "audio/mpeg" to "mp3", "audio/mp3" to "mp3",
@@ -90,6 +90,7 @@ internal class LocalLibraryRepository(context: Context) {
             "audio/ogg" to "ogg", "application/ogg" to "ogg", "audio/opus" to "opus",
             "audio/mp4" to "m4a", "audio/x-m4a" to "m4a", "audio/m4a" to "m4a",
             "audio/aac" to "aac", "audio/aac-adts" to "aac", "audio/x-aac" to "aac",
+            "audio/webm" to "webm",
         )
     }
 }

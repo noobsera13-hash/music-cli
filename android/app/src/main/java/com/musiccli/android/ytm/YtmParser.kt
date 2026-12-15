@@ -23,8 +23,9 @@ internal object YtmParser {
 
     fun isVideoId(value: String): Boolean = videoIdPattern.matches(value)
 
-    fun searchResults(root: JSONObject): List<YtmTrack> {
+    fun searchResults(root: JSONObject, keepDuplicates: Boolean = false): List<YtmTrack> {
         val tracks = linkedMapOf<String, YtmTrack>()
+        val ordered = mutableListOf<YtmTrack>()
 
         fun visit(node: Any?) {
             when (node) {
@@ -42,7 +43,9 @@ internal object YtmParser {
                                 null
                             }
                         }
-                        if (track != null) {
+                        if (track != null && keepDuplicates) {
+                            ordered += track
+                        } else if (track != null) {
                             val existing = tracks[track.videoId]
                             tracks[track.videoId] = existing?.copy(
                                 artist = existing.artist.ifBlank { track.artist },
@@ -58,7 +61,18 @@ internal object YtmParser {
         }
 
         visit(root.opt("contents") ?: root)
-        return tracks.values.toList()
+        return if (keepDuplicates) ordered else tracks.values.toList()
+    }
+
+    fun hasActiveAccount(root: JSONObject): Boolean {
+        fun find(node: Any?): Boolean = when (node) {
+            is JSONObject -> node.optJSONObject("activeAccountHeaderRenderer") != null ||
+                node.optJSONObject("accountItem")?.optBoolean("isSelected") == true ||
+                node.keys().asSequence().any { find(node.opt(it)) }
+            is JSONArray -> (0 until node.length()).any { find(node.opt(it)) }
+            else -> false
+        }
+        return find(root)
     }
 
     private fun track(renderer: JSONObject, topResult: Boolean = false): YtmTrack? {
@@ -189,18 +203,32 @@ internal object YtmParser {
 
     fun status(root: JSONObject): String? = root.optJSONObject("playabilityStatus")?.string("status")
 
-    fun playabilityError(root: JSONObject): String {
+    fun playabilityError(root: JSONObject): YtmFailure? {
         val status = status(root)
         val reason = root.optJSONObject("playabilityStatus")?.string("reason").orEmpty().lowercase()
         return when {
-            status == "LOGIN_REQUIRED" || status == "AGE_CHECK_REQUIRED" ||
-                status == "AGE_VERIFICATION_REQUIRED" -> "Для этого трека YouTube требует вход в аккаунт."
-            status == "GEO_RESTRICTED" || "country" in reason || "region" in reason ->
-                "Трек недоступен в твоём регионе."
-            status == "LIVE_STREAM_OFFLINE" || status == "UNPLAYABLE" || status == "ERROR" ->
-                "YouTube не разрешает воспроизвести этот трек."
-            else -> "YouTube не предоставил прямой аудиопоток для этого трека."
+            status == "OK" && audio(root) != null -> null
+            status in setOf("AGE_CHECK_REQUIRED", "AGE_VERIFICATION_REQUIRED", "AGE_RESTRICTED", "CONTENT_CHECK_REQUIRED") ||
+                "confirm your age" in reason || "age-restricted" in reason || "возраст" in reason -> YtmFailure.AGE_RESTRICTED
+            status == "LOGIN_REQUIRED" || status == "AUTH_REQUIRED" -> YtmFailure.AUTH_REQUIRED
+            status == null || status == "NETWORK_ERROR" -> YtmFailure.NETWORK_ERROR
+            else -> YtmFailure.UNAVAILABLE
         }
+    }
+
+    fun visitorData(root: JSONObject): String? =
+        root.optJSONObject("responseContext")?.string("visitorData")
+            ?.takeIf { it.length in 1..512 && it.all { c -> c.code in 0x21..0x7e } }
+
+    fun continuation(root: JSONObject): String? {
+        fun find(node: Any?): String? = when (node) {
+            is JSONObject -> node.optJSONObject("continuationCommand")?.string("token")
+                ?: node.optJSONObject("nextContinuationData")?.string("continuation")
+                ?: node.keys().asSequence().firstNotNullOfOrNull { find(node.opt(it)) }
+            is JSONArray -> (0 until node.length()).firstNotNullOfOrNull { find(node.opt(it)) }
+            else -> null
+        }
+        return find(root)
     }
 
     private fun isHttpsUrl(value: String): Boolean {

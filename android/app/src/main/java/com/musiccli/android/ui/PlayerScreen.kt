@@ -4,7 +4,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
@@ -29,7 +28,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -37,10 +35,13 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.Player
-import coil.compose.AsyncImage
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.musiccli.android.AccountsState
+import com.musiccli.android.MainViewModel
+import com.musiccli.android.accounts.AccountProvider
+import com.musiccli.android.ytm.YtmFailure
 import com.musiccli.android.playback.PlaybackState
 import com.musiccli.android.playback.PlayerController
-import com.musiccli.android.playback.PlayingTrack
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 import kotlinx.coroutines.delay
@@ -89,31 +90,56 @@ internal fun MiniPlayer(state: PlaybackState, player: PlayerController, openPlay
 }
 
 @Composable
-internal fun PlayerScreen(state: PlaybackState, player: PlayerController) {
+internal fun PlayerScreen(state: PlaybackState, model: MainViewModel, accounts: AccountsState, openSignIn: () -> Unit) {
+    val player = model.player
     val track = state.current
     if (track == null) {
         if (!state.connected && state.connectionError == null) {
             LoadingIndicator("Подключаю плеер…")
         } else if (state.connected) {
-            StatusPanel("Очередь пуста. Выбери трек в медиатеке или в YouTube Music.")
+            StatusPanel("Очередь пуста. Выбери трек в медиатеке или в сервисах.")
         }
         return
     }
 
+    val preferences by model.mobile.preferences.collectAsStateWithLifecycle()
+    val artwork = remember(track.uri, preferences.coverRevision, track.artwork) { model.mobile.customCover(track) ?: track.artwork }
+    val details = rememberAudioDetails(track, state)
     LazyColumn(
         Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        item {
+        if (state.error != null) {
+            item {
+                StatusPanel(state.error, TerminalAmber) {
+                    TerminalButton("Повторить", player::retryTrack, Modifier.weight(1f))
+                    if (track.source == "YTM") {
+                        val signedIn = AccountProvider.YouTube in accounts.signedIn
+                        val label = when {
+                            !signedIn -> "Войти"
+                            state.ytmFailure == YtmFailure.AGE_RESTRICTED -> "Сменить"
+                            else -> "Аккаунт"
+                        }
+                        TerminalButton(label, openSignIn, Modifier.weight(1f), enabled = accounts.busy == null)
+                        if (signedIn) TerminalButton("Выйти", { model.mobile.logout(AccountProvider.YouTube) },
+                            Modifier.weight(1f), enabled = accounts.busy == null)
+                    }
+                }
+            }
+        } else if (state.buffering) {
+            item { LoadingIndicator("Загружаю аудио…") }
+        }
+        item(key = "track_details") {
             Column(
                 Modifier.fillMaxWidth().background(TerminalSurface)
                     .border(1.dp, TerminalBorder).padding(12.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Artwork(track)
+                CoverVisual(preferences.coverMode, artwork, state.playing,
+                    Modifier.widthIn(max = 220.dp).fillMaxWidth().aspectRatio(1f).border(1.dp, TerminalCyan))
                 Text(
-                    track.title, color = TerminalText, style = MaterialTheme.typography.titleLarge,
+                    state.radioTitle ?: track.title, color = TerminalText, style = MaterialTheme.typography.titleLarge,
                     modifier = Modifier.fillMaxWidth().semantics { heading() },
                 )
                 val credits = listOfNotNull(track.artist.ifBlank { null }, track.album).joinToString(" · ")
@@ -123,7 +149,7 @@ internal fun PlayerScreen(state: PlaybackState, player: PlayerController) {
                         style = MaterialTheme.typography.bodyMedium,
                     )
                 }
-                val format = listOfNotNull(track.source, track.format).joinToString(" · ")
+                val format = listOfNotNull(track.source, details.badge().ifBlank { null }).joinToString(" · ")
                 if (format.isNotEmpty()) {
                     Text(
                         format, modifier = Modifier.align(Alignment.Start).border(1.dp, TerminalCyan)
@@ -156,21 +182,18 @@ internal fun PlayerScreen(state: PlaybackState, player: PlayerController) {
                         color = if (state.shuffle) TerminalGreen else TerminalMuted,
                     )
                 }
+                PlayerExtras(model, track, details, state)
             }
-        }
-        if (state.error != null) {
-            item {
-                StatusPanel(state.error, TerminalAmber) { TerminalButton("Повторить", player::retryTrack) }
-            }
-        } else if (state.buffering) {
-            item { LoadingIndicator("Загружаю аудио…") }
         }
         item {
-            Text(
-                "Очередь · ${state.queue.size}", color = TerminalCyan,
-                modifier = Modifier.padding(vertical = 4.dp).semantics { heading() },
-                style = MaterialTheme.typography.titleMedium,
-            )
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "Очередь · ${state.queue.size}", color = TerminalCyan,
+                    modifier = Modifier.weight(1f).padding(vertical = 4.dp).semantics { heading() },
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                TerminalButton("Очистить", player::clearQueue)
+            }
         }
         itemsIndexed(state.queue) { index, queued ->
             val active = index == state.currentIndex
@@ -195,26 +218,11 @@ internal fun PlayerScreen(state: PlaybackState, player: PlayerController) {
                         )
                     }
                 }
-                queued.source?.let {
-                    Text(it, color = TerminalCyan, style = MaterialTheme.typography.labelSmall)
-                }
+                TerminalButton("↑", { player.move(index, index - 1) }, enabled = index > 0, description = "Переместить выше")
+                TerminalButton("↓", { player.move(index, index + 1) }, enabled = index < state.queue.lastIndex, description = "Переместить ниже")
+                TerminalButton("×", { player.remove(index) }, description = "Убрать из очереди")
             }
         }
-    }
-}
-
-@Composable
-private fun Artwork(track: PlayingTrack) {
-    Box(
-        Modifier.widthIn(max = 220.dp).fillMaxWidth().aspectRatio(1f)
-            .background(TerminalBackground).border(1.dp, TerminalCyan).padding(4.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text("[ ♫ ]", color = TerminalMuted, style = MaterialTheme.typography.headlineSmall)
-        AsyncImage(
-            model = track.artwork, contentDescription = null, modifier = Modifier.fillMaxSize(),
-            contentScale = ContentScale.Crop,
-        )
     }
 }
 

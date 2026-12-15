@@ -23,6 +23,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.musiccli.android.accounts.AccountProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -34,6 +40,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.musiccli.android.BuildConfig
 import com.musiccli.android.LibraryState
 import com.musiccli.android.MainViewModel
@@ -54,13 +61,22 @@ internal fun MusicCliApp(
     grantNotifications: () -> Unit,
     dismissNotifications: () -> Unit,
 ) {
+    val accounts by model.mobile.account.collectAsStateWithLifecycle()
+    val preferences by model.mobile.preferences.collectAsStateWithLifecycle()
+    val message by model.mobile.message.collectAsStateWithLifecycle()
+    var signIn by remember { mutableStateOf<AccountProvider?>(null) }
+    var retryAfterSignIn by remember { mutableStateOf(false) }
+    val openAccount: (AccountProvider) -> Unit = {
+        retryAfterSignIn = false
+        signIn = it
+    }
     Column(
         modifier = Modifier.fillMaxSize().background(TerminalBackground)
             .safeDrawingPadding().imePadding().padding(horizontal = 12.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Text(
-            text = "┌─ music-cli v${BuildConfig.VERSION_NAME} ─────┐",
+            text = "music-cli v${BuildConfig.VERSION_NAME}",
             modifier = Modifier.fillMaxWidth().background(TerminalSurface)
                 .border(1.dp, TerminalBorder).padding(horizontal = 10.dp, vertical = 8.dp)
                 .semantics { heading() },
@@ -73,9 +89,11 @@ internal fun MusicCliApp(
             modifier = Modifier.fillMaxWidth().selectableGroup(),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            TerminalTab("[1] ЛОКАЛЬНЫЕ", tab == UiTab.Local) { model.selectTab(UiTab.Local) }
-            TerminalTab("[2] YT MUSIC", tab == UiTab.YouTube) { model.selectTab(UiTab.YouTube) }
-            TerminalTab("[3] ПЛЕЕР", tab == UiTab.Player) { model.selectTab(UiTab.Player) }
+            TerminalTab("Файлы", tab == UiTab.Local) { model.selectTab(UiTab.Local) }
+            TerminalTab("YouTube", tab == UiTab.YouTube) { model.selectTab(UiTab.YouTube) }
+            TerminalTab("Сервисы", tab == UiTab.Streams) { model.selectTab(UiTab.Streams) }
+            TerminalTab("Плеер", tab == UiTab.Player) { model.selectTab(UiTab.Player) }
+            TerminalTab("Настройки", tab == UiTab.Settings) { model.selectTab(UiTab.Settings) }
         }
 
         if (askNotifications) {
@@ -94,12 +112,27 @@ internal fun MusicCliApp(
             when (tab) {
                 UiTab.Local -> LocalScreen(library, model, playback.connected, grantAudio)
                 UiTab.YouTube -> YouTubeScreen(ytm, model, playback.connected)
-                UiTab.Player -> PlayerScreen(playback, model.player)
+                UiTab.Streams -> SourcesScreen(model, playback.connected, openAccount)
+                UiTab.Player -> PlayerScreen(playback, model, accounts, openSignIn = {
+                    retryAfterSignIn = true
+                    signIn = AccountProvider.YouTube
+                })
+                UiTab.Settings -> SettingsScreen(accounts, preferences, model.mobile, openAccount,
+                    (model.player::retryTrack).takeIf { playback.error != null && playback.current?.source == "YTM" })
             }
+        }
+        message?.let {
+            StatusPanel(it) { TerminalButton("Закрыть", model.mobile::dismissMessage) }
         }
         if (tab != UiTab.Player) {
             MiniPlayer(playback, model.player) { model.selectTab(UiTab.Player) }
         }
+    }
+    signIn?.let { provider ->
+        AccountDialog(provider, accounts, model.mobile, afterConnect = {
+            signIn = null
+            if (retryAfterSignIn && model.player.state.value.current?.source == "YTM") model.player.retryTrack()
+        }, dismiss = { signIn = null })
     }
 }
 
@@ -115,7 +148,9 @@ private fun RowScope.TerminalTab(text: String, selected: Boolean, onClick: () ->
     ) {
         Text(
             text, color = if (selected) TerminalGreen else TerminalMuted,
-            textAlign = TextAlign.Center, style = MaterialTheme.typography.labelSmall,
+            textAlign = TextAlign.Center,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, letterSpacing = 0.sp),
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
         )
     }
 }

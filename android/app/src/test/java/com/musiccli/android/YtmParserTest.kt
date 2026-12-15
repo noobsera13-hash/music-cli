@@ -1,6 +1,7 @@
 package com.musiccli.android
 
 import com.musiccli.android.ytm.YtmParser
+import com.musiccli.android.ytm.YtmFailure
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -125,8 +126,8 @@ class YtmParserTest {
             """{"playabilityStatus":{"status":"UNPLAYABLE","reason":"Not available in your country"}}""",
         )
         assertNull(YtmParser.audio(signIn))
-        assertTrue(YtmParser.playabilityError(signIn).contains("вход"))
-        assertTrue(YtmParser.playabilityError(regional).contains("регионе"))
-        assertTrue(YtmParser.playabilityError(JSONObject()).contains("аудиопоток"))
+        assertEquals(YtmFailure.AUTH_REQUIRED, YtmParser.playabilityError(signIn))
+        assertEquals(YtmFailure.UNAVAILABLE, YtmParser.playabilityError(regional))
+        assertEquals(YtmFailure.NETWORK_ERROR, YtmParser.playabilityError(JSONObject()))
     }
 }

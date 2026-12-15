@@ -189,7 +189,7 @@ internal fun YouTubeScreen(state: SearchState, model: MainViewModel, connected: 
 }
 
 @Composable
-private fun SearchField(
+internal fun SearchField(
     value: String,
     onChange: (String) -> Unit,
     label: String,
@@ -210,7 +210,7 @@ private fun SearchField(
 }
 
 @Composable
-private fun TrackRow(
+internal fun TrackRow(
     title: String,
     artist: String,
     album: String?,

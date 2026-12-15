@@ -5,6 +5,9 @@ package com.musiccli.android.playback
 import android.content.ComponentName
 import android.content.Context
 import android.net.Uri
+import android.os.Bundle
+import androidx.media3.common.C
+import com.musiccli.android.ytm.YtmFailure
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -21,6 +24,7 @@ import kotlinx.coroutines.guava.await
 import kotlinx.coroutines.launch
 
 internal data class PlayingTrack(
+    val uri: Uri,
     val title: String,
     val artist: String,
     val album: String?,
@@ -33,6 +37,9 @@ internal data class PlaybackState(
     val connected: Boolean = false,
     val connectionError: String? = null,
     val error: String? = null,
+    val ytmFailure: YtmFailure? = null,
+    val audioFormat: AudioFormatInfo = AudioFormatInfo(),
+    val radioTitle: String? = null,
     val queue: List<PlayingTrack> = emptyList(),
     val currentIndex: Int = 0,
     val playing: Boolean = false,
@@ -162,6 +169,30 @@ internal class PlayerController(context: Context, private val scope: CoroutineSc
         }
     }
 
+    fun move(from: Int, to: Int) {
+        controller?.apply {
+            if (from in 0 until mediaItemCount && to in 0 until mediaItemCount) moveMediaItem(from, to)
+        }
+    }
+
+    fun remove(index: Int) {
+        controller?.apply { if (index in 0 until mediaItemCount) removeMediaItem(index) }
+    }
+
+    fun clearQueue() {
+        controller?.apply { pause(); clearMediaItems() }
+    }
+
+    fun setSleepTimer(minutes: Int) {
+        controller?.sendCustomCommand(SleepTimer.COMMAND, Bundle().apply { putInt(SleepTimer.MINUTES_KEY, minutes) })
+    }
+
+    fun stopIfSource(source: String) {
+        controller?.apply {
+            if (currentMediaItem?.mediaMetadata?.extras?.getString(QueueTrack.SOURCE_KEY) == source) stop()
+        }
+    }
+
     fun positionMs(): Long = controller?.currentPosition?.coerceAtLeast(0) ?: 0
 
     private fun refreshQueueAndPlayback(refreshQueue: Boolean) {
@@ -171,9 +202,16 @@ internal class PlayerController(context: Context, private val scope: CoroutineSc
         } else {
             mutableState.value.queue
         }
+        val current = queue.getOrNull(player.currentMediaItemIndex)
+        val providerError = PlaybackService.failure?.takeIf {
+            player.playerError != null && it.mediaId == player.currentMediaItem?.mediaId
+        }
         mutableState.value = PlaybackState(
             connected = true,
-            error = player.playerError?.let(::errorText),
+            error = providerError?.message ?: player.playerError?.let(::errorText),
+            ytmFailure = providerError?.type,
+            audioFormat = audioFormat(player),
+            radioTitle = if (current?.source == "Радио") player.mediaMetadata.title?.toString()?.takeIf { it != current.title } else null,
             queue = queue,
             currentIndex = player.currentMediaItemIndex,
             playing = player.isPlaying,
@@ -191,6 +229,7 @@ internal class PlayerController(context: Context, private val scope: CoroutineSc
     }
 
     private fun MediaItem.toPlayingTrack(): PlayingTrack = PlayingTrack(
+        uri = requestMetadata.mediaUri ?: Uri.parse(mediaId),
         title = mediaMetadata.title?.toString() ?: "Без названия",
         artist = mediaMetadata.artist?.toString().orEmpty(),
         album = mediaMetadata.albumTitle?.toString(),
@@ -198,6 +237,25 @@ internal class PlayerController(context: Context, private val scope: CoroutineSc
         source = mediaMetadata.extras?.getString(QueueTrack.SOURCE_KEY),
         format = mediaMetadata.extras?.getString(QueueTrack.FORMAT_KEY),
     )
+
+    private fun audioFormat(player: MediaController): AudioFormatInfo {
+        val group = player.currentTracks.groups.firstOrNull { it.type == C.TRACK_TYPE_AUDIO && it.isSelected }
+            ?: return AudioFormatInfo()
+        val index = (0 until group.length).firstOrNull(group::isTrackSelected) ?: return AudioFormatInfo()
+        val format = group.getTrackFormat(index)
+        val bitDepth = when (format.pcmEncoding) {
+            C.ENCODING_PCM_8BIT -> 8
+            C.ENCODING_PCM_16BIT, C.ENCODING_PCM_16BIT_BIG_ENDIAN -> 16
+            C.ENCODING_PCM_24BIT, C.ENCODING_PCM_24BIT_BIG_ENDIAN -> 24
+            C.ENCODING_PCM_32BIT, C.ENCODING_PCM_FLOAT -> 32
+            else -> null
+        }
+        return AudioFormatInfo(
+            AudioFormatInfo.codecName(format.sampleMimeType, format.codecs),
+            format.bitrate.takeIf { it > 0 }, format.sampleRate.takeIf { it > 0 },
+            bitDepth, format.channelCount.takeIf { it > 0 }, format.containerMimeType,
+        )
+    }
 
     private fun errorText(error: PlaybackException): String {
         generateSequence(error.cause) { it.cause }
@@ -207,7 +265,7 @@ internal class PlayerController(context: Context, private val scope: CoroutineSc
         return when (error.errorCode) {
             PlaybackException.ERROR_CODE_IO_NO_PERMISSION -> "Нет доступа к аудиофайлу."
             PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND -> "Аудиофайл не найден."
-            PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> "YouTube отклонил загрузку аудио. Попробуй ещё раз."
+            PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> "Сервер отклонил загрузку аудио. Попробуй ещё раз."
             PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
             PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> "Поток прервался. Проверь интернет."
             else -> "Не удалось воспроизвести трек."

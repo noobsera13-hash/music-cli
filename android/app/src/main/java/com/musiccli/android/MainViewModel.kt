@@ -3,10 +3,10 @@ package com.musiccli.android
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.musiccli.android.accounts.SecureAccountStore
 import com.musiccli.android.library.LocalLibraryRepository
 import com.musiccli.android.library.LocalTrack
 import com.musiccli.android.playback.PlayerController
-import com.musiccli.android.ytm.YtmClient
 import com.musiccli.android.ytm.YtmException
 import com.musiccli.android.ytm.YtmTrack
 import kotlinx.coroutines.CancellationException
@@ -16,7 +16,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-internal enum class UiTab { Local, YouTube, Player }
+internal enum class UiTab { Local, YouTube, Streams, Player, Settings }
 
 internal data class LibraryState(
     val permissionGranted: Boolean = false,
@@ -37,7 +37,7 @@ internal data class SearchState(
 
 internal class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = LocalLibraryRepository(application)
-    private val ytm = YtmClient()
+    private val accounts = SecureAccountStore.get(application)
     private var scanJob: Job? = null
     private var searchJob: Job? = null
 
@@ -48,6 +48,8 @@ internal class MainViewModel(application: Application) : AndroidViewModel(applic
     private val search = MutableStateFlow(SearchState())
     val ytmState = search.asStateFlow()
     val player = PlayerController(application, viewModelScope)
+    val mobile = MobileFeatures(application, viewModelScope, accounts, player) { library.value.tracks }
+    private val ytm = mobile.streams.youtube
 
     fun selectTab(tab: UiTab) {
         selectedTab.value = tab

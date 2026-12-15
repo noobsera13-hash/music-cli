@@ -18,6 +18,7 @@ internal data class QueueTrack(
     val durationMs: Long?,
     val source: String,
     val format: String?,
+    val mimeType: String? = null,
 ) {
     fun toMediaItem(): MediaItem = MediaItem.Builder()
         .setMediaId(uri.toString())
@@ -34,6 +35,7 @@ internal data class QueueTrack(
                 .setExtras(Bundle().apply {
                     putString(SOURCE_KEY, source)
                     putString(FORMAT_KEY, format)
+                    putString(MIME_KEY, mimeType)
                 })
                 .build(),
         )
@@ -43,6 +45,7 @@ internal data class QueueTrack(
         const val YTM_SCHEME = "ytm"
         const val SOURCE_KEY = "com.musiccli.android.source"
         const val FORMAT_KEY = "com.musiccli.android.format"
+        const val MIME_KEY = "com.musiccli.android.mime"
     }
 }
 
