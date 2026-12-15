@@ -50,6 +50,19 @@ pub struct ScState {
 }
 
 impl ScState {
+    fn loaded(&mut self, section: ScSection, reset_cursor: bool) {
+        if self.section != section {
+            return;
+        }
+        self.error = None;
+        if reset_cursor {
+            self.selected = 0;
+            self.scroll = 0;
+        } else {
+            self.clamp_selection();
+        }
+    }
+
     pub fn is_busy(&self) -> bool {
         match self.section {
             ScSection::Search => self.search_busy,
@@ -66,6 +79,9 @@ impl ScState {
     }
 
     pub fn current_tracks(&self) -> Option<&[ScTrackItem]> {
+        if self.is_busy() || self.error.is_some() {
+            return None;
+        }
         match self.section {
             ScSection::Search => Some(&self.search_tracks),
             ScSection::Discover => Some(&self.discover_tracks),
@@ -78,7 +94,9 @@ impl ScState {
     }
 
     pub fn visible_len(&self) -> usize {
-        if self.section == ScSection::Playlists && self.open_playlist.is_none() {
+        if self.is_busy() || self.error.is_some() {
+            0
+        } else if self.section == ScSection::Playlists && self.open_playlist.is_none() {
             self.playlists.len()
         } else {
             self.current_tracks().map_or(0, <[ScTrackItem]>::len)
@@ -97,6 +115,15 @@ impl ScState {
 }
 
 impl App {
+    fn sc_load_failed(&mut self, section: ScSection, message: String) {
+        if self.sc.section == section {
+            if self.active_tab == SourceTab::SoundCloud {
+                self.set_status(&message);
+            }
+            self.sc.error = Some(message);
+        }
+    }
+
     pub(super) fn init_sc_tab(&mut self) {
         if !self.sc.session_loaded {
             self.sc.session_loaded = true;
@@ -108,11 +135,7 @@ impl App {
 
     pub fn set_sc_section(&mut self, section: ScSection) {
         if self.sc.section == section {
-            if section == ScSection::Playlists && self.sc.open_playlist.is_some() {
-                self.sc.open_playlist = None;
-                self.sc.selected = 0;
-                self.sc.scroll = 0;
-            }
+            self.sc_back();
             return;
         }
         self.sc.section = section;
@@ -249,8 +272,10 @@ impl App {
     pub fn sc_back(&mut self) {
         if self.sc.section == ScSection::Playlists && self.sc.open_playlist.is_some() {
             self.sc.open_playlist = None;
-            self.sc.selected = 0;
-            self.sc.scroll = 0;
+            self.sc.playlist_tracks_busy = false;
+            self.sc.playlist_tracks_req = None;
+            self.sc.loaded(ScSection::Playlists, true);
+            self.hitboxes.invalidate();
         }
     }
 
@@ -266,7 +291,8 @@ impl App {
             && !query.starts_with("http://")
             && !query.starts_with("https://")
         {
-            self.sc.open_playlist = None;
+            self.sc_back();
+            self.sc.playlists.clear();
             self.sc.playlists_busy = true;
             let request_id = self.alloc_req();
             self.sc.playlists_req = Some(request_id);
@@ -276,6 +302,7 @@ impl App {
             return;
         }
         self.sc.section = ScSection::Search;
+        self.sc.search_tracks.clear();
         self.sc.search_busy = true;
         let request_id = self.alloc_req();
         self.sc.search_req = Some(request_id);
@@ -326,6 +353,9 @@ impl App {
     }
 
     pub fn sc_activate(&mut self) {
+        if self.sc.is_busy() || self.sc.error.is_some() {
+            return;
+        }
         if self.sc.section == ScSection::Playlists && self.sc.open_playlist.is_none() {
             if let Some(pl) = self.sc.playlists.get(self.sc.selected).cloned() {
                 self.request_sc_playlist_tracks(pl.id, pl.title);
@@ -444,6 +474,14 @@ impl App {
                 ScResponse::SignedOut => {
                     self.reset_sc_discover();
                     self.sc.account = None;
+                    self.sc.likes_req = None;
+                    self.sc.likes_busy = false;
+                    self.sc.playlists_req = None;
+                    self.sc.playlists_busy = false;
+                    self.sc.playlist_tracks_req = None;
+                    self.sc.playlist_tracks_busy = false;
+                    self.sc.pending_resolve = None;
+                    self.sc.error = None;
                     self.sc.likes_tracks.clear();
                     self.sc.likes_loaded = false;
                     self.sc.playlists.clear();
@@ -470,15 +508,10 @@ impl App {
                     self.sc.search_busy = false;
                     match result {
                         Ok(tracks) => {
-                            self.sc.error = None;
                             self.sc.search_tracks = tracks;
-                            self.sc.selected = 0;
-                            self.sc.scroll = 0;
+                            self.sc.loaded(ScSection::Search, true);
                         }
-                        Err(err) => {
-                            self.sc.error = Some(err.clone());
-                            self.set_status(err);
-                        }
+                        Err(err) => self.sc_load_failed(ScSection::Search, err),
                     }
                 }
                 ScResponse::DiscoverResults { request_id, result } => {
@@ -491,18 +524,15 @@ impl App {
                         Ok((tracks, next)) => {
                             if requested.is_none() {
                                 self.sc.discover_tracks.clear();
-                                self.sc.selected = 0;
-                                self.sc.scroll = 0;
                             }
                             add_diverse_page(&mut self.sc.discover_tracks, tracks);
                             self.sc.discover_next =
                                 next.filter(|next| Some(next) != requested.as_ref());
                             self.sc.discover_loaded = true;
-                            self.sc.error = None;
-                            self.sc.clamp_selection();
+                            self.sc.loaded(ScSection::Discover, requested.is_none());
                         }
                         Err(message) if self.sc.discover_tracks.is_empty() => {
-                            self.sc.error = Some(message)
+                            self.sc_load_failed(ScSection::Discover, message);
                         }
                         Err(message) => self.set_status(message),
                     }
@@ -524,15 +554,11 @@ impl App {
                     self.sc.likes_busy = false;
                     match result {
                         Ok(tracks) => {
-                            self.sc.error = None;
                             self.sc.likes_loaded = true;
                             self.sc.likes_tracks = tracks;
-                            self.sc.clamp_selection();
+                            self.sc.loaded(ScSection::Likes, false);
                         }
-                        Err(err) => {
-                            self.sc.error = Some(err.clone());
-                            self.set_status(err);
-                        }
+                        Err(err) => self.sc_load_failed(ScSection::Likes, err),
                     }
                 }
                 ScResponse::PlaylistsResults { request_id, result } => {
@@ -542,15 +568,11 @@ impl App {
                     self.sc.playlists_busy = false;
                     match result {
                         Ok(playlists) => {
-                            self.sc.error = None;
                             self.sc.playlists_loaded = true;
                             self.sc.playlists = playlists;
-                            self.sc.clamp_selection();
+                            self.sc.loaded(ScSection::Playlists, false);
                         }
-                        Err(err) => {
-                            self.sc.error = Some(err.clone());
-                            self.set_status(err);
-                        }
+                        Err(err) => self.sc_load_failed(ScSection::Playlists, err),
                     }
                 }
                 ScResponse::PlaylistTracksResults {
@@ -565,15 +587,10 @@ impl App {
                     self.sc.playlist_tracks_busy = false;
                     match result {
                         Ok(tracks) => {
-                            self.sc.error = None;
                             self.sc.open_playlist = Some((playlist_id, title, tracks));
-                            self.sc.selected = 0;
-                            self.sc.scroll = 0;
+                            self.sc.loaded(ScSection::Playlists, true);
                         }
-                        Err(err) => {
-                            self.sc.error = Some(err.clone());
-                            self.set_status(err);
-                        }
+                        Err(err) => self.sc_load_failed(ScSection::Playlists, err),
                     }
                 }
                 ScResponse::TrackResolved {
@@ -656,6 +673,44 @@ fn add_diverse_page(existing: &mut Vec<ScTrackItem>, page: Vec<ScTrackItem>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn late_soundcloud_results_cannot_reopen_a_playlist_or_replace_another_section() {
+        let (mut app, _, _) = App::for_test(Default::default());
+        let (requests, _rx) = crossbeam_channel::unbounded();
+        let (tx, responses) = crossbeam_channel::unbounded();
+        app.sc_req_tx = requests;
+        app.sc_res_rx = responses;
+        app.set_sc_section(ScSection::Playlists);
+        app.request_sc_playlist_tracks("id".into(), "Test".into());
+        let request_id = app.sc.playlist_tracks_req.unwrap();
+        app.sc_back();
+        tx.send(ScResponse::PlaylistTracksResults {
+            request_id,
+            playlist_id: "id".into(),
+            title: "Test".into(),
+            result: Ok(Vec::new()),
+        })
+        .unwrap();
+        app.poll_sc();
+        assert!(app.sc.open_playlist.is_none());
+        assert!(!app.sc.playlist_tracks_busy);
+
+        app.set_sc_section(ScSection::Search);
+        app.sc.search.set("new");
+        app.submit_sc_search();
+        let request_id = app.sc.search_req.unwrap();
+        assert!(app.sc.current_tracks().is_none());
+        app.set_sc_section(ScSection::Likes);
+        tx.send(ScResponse::SearchTracksResults {
+            request_id,
+            result: Err("old search".into()),
+        })
+        .unwrap();
+        app.poll_sc();
+        assert!(app.sc.error.is_none());
+        assert!(!app.sc.search_busy);
+    }
 
     #[test]
     fn new_discover_page_deduplicates_and_interleaves_authors() {
