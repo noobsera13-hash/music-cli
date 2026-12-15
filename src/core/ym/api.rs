@@ -87,7 +87,7 @@ pub fn search(
         .http_status_as_error(false)
         .build()
         .call()
-        .map_err(|_| "Яндекс Музыка недоступна. Проверь интернет")?;
+        .map_err(network_error)?;
     let status = response.status().as_u16();
     if !(200..300).contains(&status) {
         return Err(http_error("Поиск Яндекс Музыки", status));
@@ -183,7 +183,7 @@ pub fn resolve_stream(
         .http_status_as_error(false)
         .build()
         .call()
-        .map_err(|_| "Яндекс Музыка недоступна. Проверь интернет")?;
+        .map_err(network_error)?;
     let status = response.status().as_u16();
     if !(200..300).contains(&status) {
         return Err(http_error("Яндекс Музыка", status));
@@ -360,7 +360,7 @@ pub fn fetch_account_status(agent: &ureq::Agent, token: &str) -> Result<YmAccoun
         .http_status_as_error(false)
         .build()
         .call()
-        .map_err(|_| "Яндекс Музыка недоступна. Проверь интернет")?;
+        .map_err(network_error)?;
     let status = response.status().as_u16();
     if !(200..300).contains(&status) {
         return Err(http_error("Аккаунт Яндекс Музыки", status));
@@ -427,7 +427,7 @@ pub fn fetch_playlists(
         .http_status_as_error(false)
         .build()
         .call()
-        .map_err(|_| "Яндекс Музыка недоступна. Проверь интернет")?;
+        .map_err(network_error)?;
     let status = response.status().as_u16();
     if !(200..300).contains(&status) {
         return Err(http_error("Плейлисты Яндекс Музыки", status));
@@ -556,7 +556,7 @@ pub fn fetch_playlist_tracks(
         .http_status_as_error(false)
         .build()
         .call()
-        .map_err(|_| "Яндекс Музыка недоступна. Проверь интернет")?;
+        .map_err(network_error)?;
     let status = response.status().as_u16();
     if !(200..300).contains(&status) {
         return Err(http_error("Плейлист Яндекс Музыки", status));
@@ -587,7 +587,7 @@ pub fn fetch_tracks(
             .http_status_as_error(false)
             .build()
             .call()
-            .map_err(|_| "Яндекс Музыка недоступна. Проверь интернет")?;
+            .map_err(network_error)?;
         let status = response.status().as_u16();
         if !(200..300).contains(&status) {
             return Err(http_error("Загрузка треков Яндекс Музыки", status));
@@ -621,7 +621,7 @@ pub fn fetch_likes_tracks(
         .http_status_as_error(false)
         .build()
         .call()
-        .map_err(|_| "Яндекс Музыка недоступна. Проверь интернет")?;
+        .map_err(network_error)?;
     let status = response.status().as_u16();
     if !(200..300).contains(&status) {
         return Err(http_error("Лайки Яндекс Музыки", status));
@@ -705,7 +705,7 @@ pub fn set_track_liked(
         .http_status_as_error(false)
         .build()
         .send_form([("track-ids", track_id)])
-        .map_err(|_| "Яндекс Музыка недоступна. Проверь интернет")?;
+        .map_err(network_error)?;
     let status = response.status().as_u16();
     if (200..300).contains(&status) {
         Ok(())
@@ -865,7 +865,7 @@ fn rotor_post(
         .http_status_as_error(false)
         .build()
         .send_json(body)
-        .map_err(|_| RotorError::Request("Яндекс Музыка недоступна. Проверь интернет".into()))?;
+        .map_err(|err| RotorError::Request(network_error(err).into()))?;
     let status = response.status().as_u16();
     if status == 204 {
         return Ok(serde_json::Value::Null);
@@ -921,6 +921,24 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     (if month <= 2 { year + 1 } else { year }, month, day)
 }
 
+fn network_error(error: ureq::Error) -> &'static str {
+    // Transport errors may contain private URLs or proxy details.
+    match error {
+        ureq::Error::Timeout(_) => "Яндекс Музыка не ответила вовремя. Повтори попытку",
+        ureq::Error::Io(err) if err.kind() == std::io::ErrorKind::TimedOut => {
+            "Яндекс Музыка не ответила вовремя. Повтори попытку"
+        }
+        ureq::Error::HostNotFound => "Не удалось найти сервер Яндекс Музыки. Проверь DNS",
+        ureq::Error::InvalidProxyUrl | ureq::Error::ConnectProxyFailed(_) => {
+            "Яндекс Музыка недоступна через прокси. Проверь настройки прокси"
+        }
+        ureq::Error::Tls(_) | ureq::Error::Rustls(_) | ureq::Error::TlsRequired => {
+            "Не удалось установить защищённое соединение с Яндекс Музыкой"
+        }
+        _ => "Не удалось подключиться к Яндекс Музыке. Проверь сеть и настройки прокси",
+    }
+}
+
 fn http_error(context: &str, status: u16) -> String {
     match status {
         401 | 403 => format!("{context}: требуется вход в аккаунт (нажми L)"),
@@ -933,6 +951,17 @@ fn http_error(context: &str, status: u16) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn connection_errors_distinguish_timeouts_and_hide_private_diagnostics() {
+        let timeout = network_error(ureq::Error::Timeout(ureq::Timeout::Connect));
+        assert!(timeout.contains("вовремя"));
+        assert!(network_error(ureq::Error::HostNotFound).contains("DNS"));
+        let proxy = network_error(ureq::Error::ConnectProxyFailed("private details".into()));
+        assert!(proxy.contains("прокси"));
+        assert!(!proxy.contains("private"));
+        assert!(!network_error(ureq::Error::Tls("private")).contains("private"));
+    }
 
     #[test]
     fn playlist_skips_unusable_rows_and_keeps_good_nested_and_flat_tracks() {
