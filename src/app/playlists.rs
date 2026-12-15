@@ -393,6 +393,11 @@ impl App {
         let Some(Screen::Details(index)) = self.playlists.screen else {
             return;
         };
+        if self.playlists.counts.youtube == 0 {
+            self.playlists.message =
+                Some("В плейлисте нет треков YouTube Music для загрузки".into());
+            return;
+        }
         if !force_picker && let Some(folder) = self.config.import_download_dir.clone() {
             self.start_playlist_download(index, folder);
             return;
@@ -409,18 +414,16 @@ impl App {
         let Some(Screen::DownloadFolder(index)) = self.playlists.screen else {
             return;
         };
-        let input = self.playlists.input.as_str().trim();
-        if input.is_empty() {
+        let input = self.playlists.input.path_on_submit();
+        if input.trim().is_empty() {
             self.playlists.message = Some("Укажи папку для загрузок".into());
             return;
         }
-        let folder = crate::config::expand_user_path(input.trim_matches('"'));
+        let folder = crate::config::expand_user_path(input);
         let Ok(folder) = std::path::absolute(folder) else {
             self.playlists.message = Some("Не удалось прочитать путь".into());
             return;
         };
-        self.config.import_download_dir = Some(folder.clone());
-        self.persist_config();
         self.playlists.screen = Some(Screen::Details(index));
         self.start_playlist_download(index, folder);
     }
@@ -461,13 +464,24 @@ impl App {
         use crate::core::stream::batch::Event;
         let mut index_changed = false;
         let until = std::time::Instant::now() + std::time::Duration::from_millis(6);
-        while let Some(event) = self
-            .playlists
-            .batch
-            .as_ref()
-            .and_then(|batch| batch.events.try_recv().ok())
-        {
+        while let Some(batch) = &self.playlists.batch {
+            let event = match batch.events.try_recv() {
+                Ok(event) => event,
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => Event::Failed("Загрузка прервалась".into()),
+            };
             match event {
+                Event::DestinationReady(folder) => {
+                    if self.config.import_download_dir.as_ref() != Some(&folder) {
+                        self.config.import_download_dir = Some(folder);
+                        self.persist_config();
+                    }
+                }
+                Event::Failed(message) => {
+                    self.playlists.batch = None;
+                    self.playlists.message = Some(message.clone());
+                    self.set_status(message);
+                }
                 Event::Item(progress, path) => {
                     if let Some(batch) = &mut self.playlists.batch {
                         batch.progress = progress;
@@ -476,10 +490,12 @@ impl App {
                         index_changed |= self.index_download(&path);
                     }
                 }
-                Event::Done(progress, cancelled) => {
+                Event::Done(progress, cancelled, error) => {
                     self.playlists.batch = None;
                     let message = if cancelled {
                         format!("Загрузка отменена · {}", progress.label())
+                    } else if let Some(error) = error {
+                        format!("{} · {error}", progress.label())
                     } else {
                         progress.label()
                     };
@@ -543,5 +559,113 @@ fn remote_queue_entry(source: &Resolution) -> Option<(crate::core::types::TrackI
         Resolution::Spotify(item) => Some((item.track_id(), QueueSource::Spotify(item.clone()))),
         Resolution::Vk(item) => Some((item.track_id(), QueueSource::Vk(item.clone()))),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::AppConfig;
+    use crate::core::library::tests::TestLibrary;
+    use crate::core::types::YtTrackItem;
+    use std::time::{Duration, Instant};
+
+    fn youtube_entry() -> imported::ImportedEntry {
+        imported::ImportedEntry {
+            original: Default::default(),
+            resolution: Resolution::YouTube(YtTrackItem {
+                id: "ExampleId01".into(),
+                title: "Test".into(),
+                artist: "Author".into(),
+                webpage_url: String::new(),
+                duration_ms: None,
+                thumbnail: None,
+            }),
+        }
+    }
+
+    fn playlist_app() -> App {
+        let (mut app, _, _) = App::for_test(AppConfig::default());
+        app.playlists
+            .store
+            .playlists
+            .push(imported::ImportedPlaylist {
+                name: "Test".into(),
+                note: None,
+                entries: vec![youtube_entry()],
+            });
+        app.open_selected_playlist();
+        app
+    }
+
+    fn drain_download(app: &mut App) {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while app.playlists.batch.is_some() {
+            app.poll_playlist_download();
+            assert!(Instant::now() < deadline, "download never finished");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn download_without_youtube_tracks_does_not_prompt_for_a_folder() {
+        let mut app = playlist_app();
+        app.playlists.store.playlists[0].entries[0].resolution =
+            Resolution::Missed("unavailable".into());
+        app.open_selected_playlist();
+        app.choose_playlist_download_folder(false);
+        assert!(app.playlists.screen == Some(Screen::Details(0)));
+        assert!(
+            app.playlists
+                .message
+                .as_deref()
+                .unwrap()
+                .contains("YouTube")
+        );
+        assert!(app.playlists.batch.is_none());
+    }
+
+    #[test]
+    fn invalid_download_destination_keeps_the_previous_setting() {
+        let fixture = TestLibrary::new();
+        let file = fixture.file("not-a-folder.txt", b"unchanged");
+        let mut app = playlist_app();
+        app.config.import_download_dir = Some(fixture.0.clone());
+        app.choose_playlist_download_folder(true);
+        app.playlists.input.set(&file.to_string_lossy());
+        app.submit_playlist_download_folder();
+        drain_download(&mut app);
+        assert_eq!(app.config.import_download_dir.as_ref(), Some(&fixture.0));
+        assert_eq!(std::fs::read(&file).unwrap(), b"unchanged");
+        assert!(
+            app.playlists
+                .message
+                .as_deref()
+                .unwrap()
+                .contains("Shift+D")
+        );
+    }
+
+    #[test]
+    fn already_downloaded_playlist_tracks_are_indexed_without_redownloading() {
+        let fixture = TestLibrary::new();
+        let file = fixture.file("Test [ExampleId01].mp3", b"existing");
+        let mut app = playlist_app();
+        app.choose_playlist_download_folder(true);
+        app.playlists
+            .input
+            .set(&format!("'{}'", fixture.0.display()));
+        app.submit_playlist_download_folder();
+        drain_download(&mut app);
+        assert_eq!(app.config.import_download_dir.as_ref(), Some(&fixture.0));
+        assert!(
+            app.playlists
+                .message
+                .as_deref()
+                .unwrap()
+                .contains("пропущено 1")
+        );
+        assert_eq!(app.tracks_by_id.len(), 1);
+        assert_eq!(std::fs::read(file).unwrap(), b"existing");
     }
 }

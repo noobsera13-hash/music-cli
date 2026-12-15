@@ -470,7 +470,7 @@ fn yt_download(
 
 pub(crate) struct DownloadQueue {
     dest_dir: PathBuf,
-    prepared: Option<Result<PathBuf, HelperError>>,
+    prepared: bool,
     helper: Option<Result<Helper, HelperError>>,
 }
 
@@ -478,9 +478,18 @@ impl DownloadQueue {
     pub fn new(dest_dir: PathBuf) -> Self {
         Self {
             dest_dir,
-            prepared: None,
+            prepared: false,
             helper: None,
         }
+    }
+
+    pub fn prepare(&mut self) -> Result<(), &'static str> {
+        if !self.prepared {
+            self.dest_dir = prepare_destination(&self.dest_dir)
+                .map_err(|_| HelperError::Destination.message())?;
+            self.prepared = true;
+        }
+        Ok(())
     }
 
     pub fn download(
@@ -495,13 +504,8 @@ impl DownloadQueue {
         if cancelled() {
             return Err(HelperError::Cancelled.message().into());
         }
-        let dest_dir = self
-            .prepared
-            .get_or_insert_with(|| {
-                prepare_destination(&self.dest_dir).map_err(|_| HelperError::Destination)
-            })
-            .as_ref()
-            .map_err(|error| error.message())?;
+        self.prepare()?;
+        let dest_dir = &self.dest_dir;
         if let Some(file) = existing_download(dest_dir, &item.id) {
             return Ok(file);
         }
