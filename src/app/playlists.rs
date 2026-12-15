@@ -24,15 +24,17 @@ pub enum EntryFilter {
     All,
     Local,
     YouTube,
+    Remote,
     Missed,
 }
 
 impl EntryFilter {
-    pub fn next(self) -> Self {
+    pub fn next(self, has_remote: bool) -> Self {
         match self {
             Self::All => Self::Local,
             Self::Local => Self::YouTube,
-            Self::YouTube => Self::Missed,
+            Self::YouTube if has_remote => Self::Remote,
+            Self::YouTube | Self::Remote => Self::Missed,
             Self::Missed => Self::All,
         }
     }
@@ -43,6 +45,13 @@ impl EntryFilter {
             (Self::All, _)
                 | (Self::Local, Resolution::Local(_))
                 | (Self::YouTube, Resolution::YouTube(_))
+                | (
+                    Self::Remote,
+                    Resolution::Yandex(_)
+                        | Resolution::SoundCloud(_)
+                        | Resolution::Spotify(_)
+                        | Resolution::Vk(_)
+                )
                 | (Self::Missed, Resolution::Missed(_))
         )
     }
@@ -59,6 +68,7 @@ pub struct PlaylistState {
     pub batch: Option<crate::core::stream::batch::Batch>,
     pub selection: usize,
     pub filter: EntryFilter,
+    pub counts: imported::Counts,
     pub visible_entries: Vec<usize>,
     /// Position in `visible_entries`, which maps each displayed row to the stored playlist.
     pub entry: usize,
@@ -123,6 +133,11 @@ impl PlaylistState {
     }
 
     fn open_details(&mut self) {
+        let Some(playlist) = self.store.playlists.get(self.selection) else {
+            self.screen = Some(Screen::Browse);
+            return;
+        };
+        self.counts = playlist.counts();
         self.screen = Some(Screen::Details(self.selection));
         self.set_filter(EntryFilter::All);
     }
@@ -156,7 +171,7 @@ impl App {
         let state = &mut self.playlists;
         let input = state.input.path_on_submit();
         if input.is_empty() || input.len() > 8192 {
-            state.message = Some("Вставь ссылку Spotify или путь к файлу (до 8192 байт)".into());
+            state.message = Some("Вставь ссылку или путь к файлу (до 8192 байт)".into());
             return;
         }
         let Some(path) = state.path.clone() else {
@@ -201,15 +216,8 @@ impl App {
     }
 
     pub fn open_selected_playlist(&mut self) {
-        if self
-            .playlists
-            .store
-            .playlists
-            .get(self.playlists.selection)
-            .is_some()
-        {
-            self.playlists.open_details();
-        }
+        self.playlists.open_details();
+        self.hitboxes.invalidate();
     }
 
     pub(super) fn poll_playlist_import(&mut self) {
@@ -220,29 +228,54 @@ impl App {
             Err(TryRecvError::Empty) => return,
             Err(TryRecvError::Disconnected) => Outcome::Failed("Импорт прервался".into()),
         };
+        self.finish_playlist_import(outcome);
+    }
+
+    fn finish_playlist_import(&mut self, outcome: Outcome) {
+        let state = &mut self.playlists;
+        // The import can finish after F7 was hidden and F9 opened a new draft.
+        let showing_progress = state.screen == Some(Screen::Progress);
         state.job = None;
         state.cancelling = false;
         self.hitboxes.invalidate();
         match outcome {
             Outcome::Saved(store) => {
-                state.selection = store.playlists.len().saturating_sub(1);
+                let index = store.playlists.len().saturating_sub(1);
+                let name = store.playlists.last().map(|p| p.name.clone());
                 state.store = state
                     .path
                     .as_deref()
                     .and_then(|path| Store::load(path).ok())
                     .unwrap_or(store);
-                if state.screen.is_some() {
+                state.selection = index.min(state.store.playlists.len().saturating_sub(1));
+                if !state
+                    .store
+                    .playlists
+                    .get(index)
+                    .is_some_and(|p| Some(&p.name) == name.as_ref())
+                {
+                    if showing_progress {
+                        state.screen = Some(Screen::Browse);
+                    }
+                    self.set_status("Список плейлистов изменился · F7 открыть");
+                    return;
+                }
+                if showing_progress {
                     state.open_details();
                 }
                 self.set_status("Плейлист сохранён · F7 открыть");
             }
             Outcome::Cancelled => {
-                state.screen = state.screen.map(|_| Screen::Browse);
+                if showing_progress {
+                    state.screen = Some(Screen::Browse);
+                }
                 self.set_status("Импорт отменён");
             }
             Outcome::Failed(message) => {
-                state.screen = state.screen.map(|_| Screen::Input);
-                state.message = Some(message.clone());
+                if showing_progress {
+                    state.screen = Some(Screen::Input);
+                    state.message = Some(message.clone());
+                }
                 self.set_status(message);
             }
         }
@@ -385,6 +418,11 @@ impl App {
         let Some(Screen::Details(index)) = self.playlists.screen else {
             return;
         };
+        if self.playlists.counts.youtube == 0 {
+            self.playlists.message =
+                Some("В плейлисте нет треков YouTube Music для загрузки".into());
+            return;
+        }
         if !force_picker && let Some(folder) = self.config.import_download_dir.clone() {
             self.start_playlist_download(index, folder);
             return;
@@ -401,18 +439,16 @@ impl App {
         let Some(Screen::DownloadFolder(index)) = self.playlists.screen else {
             return;
         };
-        let input = self.playlists.input.as_str().trim();
-        if input.is_empty() {
+        let input = self.playlists.input.path_on_submit();
+        if input.trim().is_empty() {
             self.playlists.message = Some("Укажи папку для загрузок".into());
             return;
         }
-        let folder = crate::config::expand_user_path(input.trim_matches('"'));
+        let folder = crate::config::expand_user_path(input);
         let Ok(folder) = std::path::absolute(folder) else {
             self.playlists.message = Some("Не удалось прочитать путь".into());
             return;
         };
-        self.config.import_download_dir = Some(folder.clone());
-        self.persist_config();
         self.playlists.screen = Some(Screen::Details(index));
         self.start_playlist_download(index, folder);
     }
@@ -449,17 +485,33 @@ impl App {
         }
     }
 
+    fn finish_playlist_download(&mut self, message: String) {
+        self.playlists.batch = None;
+        // A background download can finish while another dialog owns the input hint.
+        if matches!(self.playlists.screen, Some(Screen::Details(_))) {
+            self.playlists.message = Some(message.clone());
+        }
+        self.set_status(message);
+    }
+
     pub(super) fn poll_playlist_download(&mut self) {
         use crate::core::stream::batch::Event;
         let mut index_changed = false;
         let until = std::time::Instant::now() + std::time::Duration::from_millis(6);
-        while let Some(event) = self
-            .playlists
-            .batch
-            .as_ref()
-            .and_then(|batch| batch.events.try_recv().ok())
-        {
+        while let Some(batch) = &self.playlists.batch {
+            let event = match batch.events.try_recv() {
+                Ok(event) => event,
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => Event::Failed("Загрузка прервалась".into()),
+            };
             match event {
+                Event::DestinationReady(folder) => {
+                    if self.config.import_download_dir.as_ref() != Some(&folder) {
+                        self.config.import_download_dir = Some(folder);
+                        self.persist_config();
+                    }
+                }
+                Event::Failed(message) => self.finish_playlist_download(message),
                 Event::Item(progress, path) => {
                     if let Some(batch) = &mut self.playlists.batch {
                         batch.progress = progress;
@@ -468,15 +520,15 @@ impl App {
                         index_changed |= self.index_download(&path);
                     }
                 }
-                Event::Done(progress, cancelled) => {
-                    self.playlists.batch = None;
+                Event::Done(progress, cancelled, error) => {
                     let message = if cancelled {
                         format!("Загрузка отменена · {}", progress.label())
+                    } else if let Some(error) = error {
+                        format!("{} · {error}", progress.label())
                     } else {
                         progress.label()
                     };
-                    self.playlists.message = Some(message.clone());
-                    self.set_status(message);
+                    self.finish_playlist_download(message);
                 }
             }
             if std::time::Instant::now() >= until {
@@ -535,5 +587,166 @@ fn remote_queue_entry(source: &Resolution) -> Option<(crate::core::types::TrackI
         Resolution::Spotify(item) => Some((item.track_id(), QueueSource::Spotify(item.clone()))),
         Resolution::Vk(item) => Some((item.track_id(), QueueSource::Vk(item.clone()))),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::AppConfig;
+    use crate::core::library::tests::TestLibrary;
+    use crate::core::types::YtTrackItem;
+    use std::time::{Duration, Instant};
+
+    fn youtube_entry() -> imported::ImportedEntry {
+        imported::ImportedEntry {
+            original: Default::default(),
+            resolution: Resolution::YouTube(YtTrackItem {
+                id: "ExampleId01".into(),
+                title: "Test".into(),
+                artist: "Author".into(),
+                webpage_url: String::new(),
+                duration_ms: None,
+                thumbnail: None,
+            }),
+        }
+    }
+
+    fn playlist_app() -> App {
+        let (mut app, _, _) = App::for_test(AppConfig::default());
+        app.playlists
+            .store
+            .playlists
+            .push(imported::ImportedPlaylist {
+                name: "Test".into(),
+                note: None,
+                entries: vec![youtube_entry()],
+            });
+        app.open_selected_playlist();
+        app
+    }
+
+    fn drain_download(app: &mut App) {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while app.playlists.batch.is_some() {
+            app.poll_playlist_download();
+            assert!(Instant::now() < deadline, "download never finished");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn finishing_a_hidden_import_never_replaces_the_save_track_dialog() {
+        let mut app = playlist_app();
+        app.playlists.screen = Some(Screen::SaveRemote);
+        app.playlists.input.set("Draft name");
+        app.playlists.pending_remote = Some(youtube_entry());
+        app.playlists.message = Some("Draft message".into());
+        let store = std::mem::take(&mut app.playlists.store);
+        for outcome in [
+            Outcome::Saved(store),
+            Outcome::Cancelled,
+            Outcome::Failed("Import error".into()),
+        ] {
+            app.finish_playlist_import(outcome);
+            assert!(app.playlists.screen == Some(Screen::SaveRemote));
+            assert_eq!(app.playlists.input.as_str(), "Draft name");
+            assert_eq!(app.playlists.message.as_deref(), Some("Draft message"));
+            assert!(app.playlists.pending_remote.is_some());
+        }
+    }
+
+    #[test]
+    fn replacing_the_store_during_import_does_not_open_a_stale_row() {
+        let fixture = TestLibrary::new();
+        let mut app = playlist_app();
+        app.playlists.path =
+            Some(fixture.file("playlists.json", br#"{"version":1,"playlists":[]}"#));
+        app.playlists.screen = Some(Screen::Progress);
+        let store = std::mem::take(&mut app.playlists.store);
+        app.finish_playlist_import(Outcome::Saved(store));
+        assert!(app.playlists.screen == Some(Screen::Browse));
+        assert!(app.playlists.store.playlists.is_empty());
+        assert_eq!(app.playlists.selection, 0);
+    }
+
+    #[test]
+    fn download_without_youtube_tracks_does_not_prompt_for_a_folder() {
+        let mut app = playlist_app();
+        app.playlists.store.playlists[0].entries[0].resolution =
+            Resolution::Missed("unavailable".into());
+        app.open_selected_playlist();
+        app.choose_playlist_download_folder(false);
+        assert!(app.playlists.screen == Some(Screen::Details(0)));
+        assert!(
+            app.playlists
+                .message
+                .as_deref()
+                .unwrap()
+                .contains("YouTube")
+        );
+        assert!(app.playlists.batch.is_none());
+    }
+
+    #[test]
+    fn invalid_download_destination_keeps_the_previous_setting() {
+        let fixture = TestLibrary::new();
+        let file = fixture.file("not-a-folder.txt", b"unchanged");
+        let mut app = playlist_app();
+        app.config.import_download_dir = Some(fixture.0.clone());
+        app.choose_playlist_download_folder(true);
+        app.playlists.input.set(&file.to_string_lossy());
+        app.submit_playlist_download_folder();
+        drain_download(&mut app);
+        assert_eq!(app.config.import_download_dir.as_ref(), Some(&fixture.0));
+        assert_eq!(std::fs::read(&file).unwrap(), b"unchanged");
+        assert!(
+            app.playlists
+                .message
+                .as_deref()
+                .unwrap()
+                .contains("Shift+D")
+        );
+    }
+
+    #[test]
+    fn background_download_keeps_the_open_editor_message() {
+        let fixture = TestLibrary::new();
+        let file = fixture.file("Test [ExampleId01].mp3", b"existing");
+        for folder in [fixture.0.clone(), file] {
+            let mut app = playlist_app();
+            app.start_playlist_download(0, folder);
+            app.playlists.screen = Some(Screen::SaveRemote);
+            app.playlists.message = Some("Введи название плейлиста".into());
+            drain_download(&mut app);
+            assert_eq!(
+                app.playlists.message.as_deref(),
+                Some("Введи название плейлиста")
+            );
+            assert!(app.status_msg.is_some());
+        }
+    }
+
+    #[test]
+    fn already_downloaded_playlist_tracks_are_indexed_without_redownloading() {
+        let fixture = TestLibrary::new();
+        let file = fixture.file("Test [ExampleId01].mp3", b"existing");
+        let mut app = playlist_app();
+        app.choose_playlist_download_folder(true);
+        app.playlists
+            .input
+            .set(&format!("'{}'", fixture.0.display()));
+        app.submit_playlist_download_folder();
+        drain_download(&mut app);
+        assert_eq!(app.config.import_download_dir.as_ref(), Some(&fixture.0));
+        assert!(
+            app.playlists
+                .message
+                .as_deref()
+                .unwrap()
+                .contains("пропущено 1")
+        );
+        assert_eq!(app.tracks_by_id.len(), 1);
+        assert_eq!(std::fs::read(file).unwrap(), b"existing");
     }
 }

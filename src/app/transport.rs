@@ -3,7 +3,6 @@ use crate::core::audio::decode::DecodeError;
 use crate::core::queue::{
     QueueEntry, QueueEntryId, QueueSource, QueueTransition, RadioContinuation, ResolveKey,
 };
-use crate::core::stream::http_source::HttpOpenOptions;
 use crate::core::stream::youtube::{CancelOnDrop, ResolveRequest, ResolveResponse, ResolvedSource};
 use crate::core::types::*;
 use std::time::{Duration, Instant, SystemTime};
@@ -50,7 +49,6 @@ pub(super) struct Transport {
     primed: Option<QueueTransition>,
     retried: bool,
     pending_seek: Option<RequestId>,
-    open_cancel: Option<CancelOnDrop>,
     opening_source: Option<ResolvedSource>,
     pause_requested: Option<bool>,
 }
@@ -115,7 +113,7 @@ impl App {
             self.queue.current().map(|entry| &entry.source),
             Some(QueueSource::Radio(_))
         ) {
-            self.audio.cancel_radio();
+            self.audio.cancel_stream();
             self.send_prime(None, None);
         }
         self.open_current(None);
@@ -137,26 +135,25 @@ impl App {
         let request_id = self.alloc_req();
         self.transport.active_open = Some((request_id, entry.id));
         self.transport.pause_requested = (!intent.autoplay).then_some(true);
-        let stream_open =
-            self.transport
-                .open_cancel
-                .as_ref()
-                .map(|cancel| HttpOpenOptions {
-                    cancel: cancel.flag(),
-                    retry_initial_403: self.transport.opening_source.as_ref().is_some_and(
-                        |source| source.fetched_at.elapsed() < Duration::from_secs(60),
-                    ),
-                });
+        let retry_initial_403 = self
+            .transport
+            .opening_source
+            .as_ref()
+            .is_some_and(|source| source.fetched_at.elapsed() < Duration::from_secs(60));
         self.audio.open(
             playable,
             intent.autoplay,
             intent.resume_ms,
             request_id,
-            stream_open,
+            retry_initial_403,
         );
     }
 
     fn open_current(&mut self, prepared: Option<NextSource>) {
+        // A pending open must not outlive the selection while the next URL resolves.
+        if self.transport.opened_entry.is_none() {
+            self.audio.cancel_stream();
+        }
         self.transport = Transport::default();
         let Some(entry) = self.queue.current().cloned() else {
             return;
@@ -249,7 +246,6 @@ impl App {
         let key = self.resolve_key(entry.id);
         let cancel = CancelOnDrop::default();
         let flag = cancel.flag();
-        self.transport.open_cancel = None;
         self.transport.active_open = None;
         self.transport.resolving = Some(CurrentResolve {
             job: ResolveJob {
@@ -278,7 +274,6 @@ impl App {
 
     fn open_resolved(&mut self, entry: &QueueEntry, resolved: ResolvedSource, intent: OpenIntent) {
         self.transport.opening_source = Some(resolved.clone());
-        self.transport.open_cancel = Some(CancelOnDrop::default());
         let ResolvedSource {
             item,
             source,
@@ -417,7 +412,6 @@ impl App {
         if self.current_audio_request(request_id) {
             self.transport.opened_entry = self.transport.active_open.map(|(_, entry)| entry);
             self.ym_wave_feedback("trackStarted");
-            self.transport.open_cancel = None;
             if let Some(resolved) = self.transport.opening_source.take()
                 && matches!(
                     self.ytm.account.session,
@@ -465,7 +459,6 @@ impl App {
             self.set_status(error.to_string());
             return;
         }
-        self.transport.open_cancel = None;
         self.transport.pending_seek = None;
         let opening = self.transport.opening_source.take();
         if let DecodeError::Http(kind) = &error
@@ -1329,6 +1322,46 @@ mod tests {
     }
 
     #[test]
+    fn next_can_leave_live_radio_for_an_explicitly_queued_track() {
+        use crate::core::ytm::model::{YtmItem, YtmShelf};
+        let (mut app, audio, _) = App::for_test(AppConfig::default());
+        let (requested, prefetched) = workers(&mut app);
+        app.config.repeat = RepeatMode::All;
+        app.switch_tab(SourceTab::Radio);
+        app.play_current_tab_selection();
+        assert!(matches!(
+            audio.try_recv(),
+            Ok(AudioCommand::PrimeNext { .. })
+        ));
+        let (_, playing) = opened(&mut app, &audio);
+        playing_snapshot(&mut app, playing);
+        assert!(!app.media_snapshot().can_next);
+
+        let (id, QueueSource::Ytm(item)) = ytm("SampleID003") else {
+            unreachable!()
+        };
+        app.active_tab = SourceTab::YouTube;
+        app.ytm.current.page.shelves = vec![YtmShelf {
+            title: "Test".into(),
+            items: vec![YtmItem::Track {
+                video_id: item.id.clone(),
+                item,
+                radio: None,
+                occurrence: None,
+            }],
+            continuation: None,
+        }];
+        app.add_remote_track(true);
+        assert_eq!(app.queue.track_ids(), [playing, id]);
+        assert!(app.media_snapshot().can_next);
+        assert!(prefetched.is_empty());
+        assert!(app.queue.next(RepeatMode::One, true).is_none());
+        app.media_command(Command::Next);
+        assert_eq!(app.queue.current().unwrap().track_id, id);
+        assert_eq!(requested.try_recv().unwrap().item.id, "SampleID003");
+    }
+
+    #[test]
     fn radio_clears_the_prime_and_rejects_previous_gapless_transition() {
         let fixture = TestLibrary::new();
         let local = fixture.track("first.mp3");
@@ -1617,6 +1650,31 @@ mod tests {
                 .is_some_and(|error| error.contains("403"))
         );
         assert!(requests.try_recv().is_err());
+    }
+
+    #[test]
+    fn an_opened_stream_stays_active_until_stopped() {
+        use std::sync::atomic::Ordering;
+        let (mut app, audio, _) = App::for_test(AppConfig::default());
+        let (requests, _) = workers(&mut app);
+        app.start_queue(vec![ytm("FixtureAt01")], 0, true, None, false);
+        app.handle_resolve(resolved(
+            requests.try_recv().unwrap(),
+            "https://audio.invalid/first",
+        ));
+        let AudioCommand::Open {
+            request_id,
+            stream_open: Some(options),
+            ..
+        } = audio.try_recv().unwrap()
+        else {
+            panic!("expected cancellable audio open");
+        };
+        assert!(options.retry_initial_403);
+        app.handle_opened(request_id);
+        assert!(!options.cancel.load(Ordering::Acquire));
+        app.audio.stop();
+        assert!(options.cancel.load(Ordering::Acquire));
     }
 
     #[test]

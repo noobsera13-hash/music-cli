@@ -23,8 +23,10 @@ impl Progress {
 }
 
 pub enum Event {
+    DestinationReady(PathBuf),
+    Failed(String),
     Item(Progress, Option<PathBuf>),
-    Done(Progress, bool),
+    Done(Progress, bool, Option<String>),
 }
 
 pub struct Batch {
@@ -50,7 +52,17 @@ impl Batch {
             .name("playlist-download".into())
             .spawn(move || {
                 let cancelled = || flag.load(Ordering::Acquire) || !session.active();
-                let mut queue = DownloadQueue::new(folder);
+                let mut queue = DownloadQueue::new(folder.clone());
+                if !cancelled() {
+                    if let Err(message) = queue.prepare() {
+                        let _ = sender
+                            .send(Event::Failed(format!("{message} · Shift+D сменить папку")));
+                        return;
+                    }
+                    if !cancelled() && sender.send(Event::DestinationReady(folder)).is_err() {
+                        return;
+                    }
+                }
                 run(
                     items,
                     &cancelled,
@@ -83,6 +95,8 @@ fn run(
         total: items.len(),
         ..Progress::default()
     };
+    let mut first_error = None;
+    let mut indexed = std::collections::HashSet::new();
     for item in &items {
         if cancelled() {
             break;
@@ -91,15 +105,15 @@ fn run(
             Ok(file) => {
                 if file.already_present {
                     progress.skipped += 1;
-                    None
                 } else {
                     progress.downloaded += 1;
-                    Some(file.path)
                 }
+                indexed.insert(file.path.clone()).then_some(file.path)
             }
             Err(_) if cancelled() => break,
-            Err(_) => {
+            Err(error) => {
                 progress.failed += 1;
+                first_error.get_or_insert_with(|| crate::core::diagnostics::redact(&error));
                 None
             }
         };
@@ -107,7 +121,7 @@ fn run(
             return;
         }
     }
-    emit(Event::Done(progress, cancelled()));
+    emit(Event::Done(progress, cancelled(), first_error));
 }
 
 #[cfg(test)]
@@ -144,8 +158,9 @@ mod tests {
                 }
             },
             |event| {
-                if let Event::Done(stats, cancelled) = event {
+                if let Event::Done(stats, cancelled, error) = event {
                     assert!(!cancelled);
+                    assert_eq!(error.as_deref(), Some("fixture error"));
                     assert_eq!(
                         stats,
                         Progress {
@@ -183,7 +198,8 @@ mod tests {
                             total: 2,
                             ..
                         },
-                        true
+                        true,
+                        None
                     )
                 ));
                 true

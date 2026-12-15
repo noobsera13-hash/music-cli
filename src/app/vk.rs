@@ -1,7 +1,7 @@
 use super::App;
 use super::transport::OpenIntent;
 use crate::core::queue::{QueueEntryId, QueueSource};
-use crate::core::types::{Playable, RequestId, SourceTab};
+use crate::core::types::{Playable, RequestId};
 use crate::core::vk::api::OAUTH_SIGN_IN_URL;
 use crate::core::vk::model::{VkPlaylist, VkSection, VkTrackItem, VkUser};
 use crate::core::vk::worker::{VkRequest, VkResponse};
@@ -51,6 +51,13 @@ pub struct VkState {
 }
 
 impl VkState {
+    fn finish_load(&mut self, section: VkSection, error: Option<String>) {
+        if self.section == section {
+            self.error = error;
+            self.clamp_selection();
+        }
+    }
+
     pub fn is_busy(&self) -> bool {
         match self.section {
             VkSection::MyAudio => self.my_busy,
@@ -67,6 +74,9 @@ impl VkState {
     }
 
     pub fn current_tracks(&self) -> Option<&[VkTrackItem]> {
+        if self.is_busy() || self.error.is_some() {
+            return None;
+        }
         match self.section {
             VkSection::MyAudio => Some(&self.my_tracks),
             VkSection::Playlists => self
@@ -79,7 +89,9 @@ impl VkState {
     }
 
     pub fn visible_len(&self) -> usize {
-        if self.section == VkSection::Playlists && self.open_playlist.is_none() {
+        if self.is_busy() || self.error.is_some() {
+            0
+        } else if self.section == VkSection::Playlists && self.open_playlist.is_none() {
             self.playlists.len()
         } else {
             self.current_tracks().map_or(0, <[VkTrackItem]>::len)
@@ -113,11 +125,7 @@ impl App {
 
     pub fn set_vk_section(&mut self, section: VkSection) {
         if self.vk.section == section {
-            if section == VkSection::Playlists && self.vk.open_playlist.is_some() {
-                self.vk.open_playlist = None;
-                self.vk.selected = 0;
-                self.vk.scroll = 0;
-            }
+            self.vk_back();
             return;
         }
         self.vk.section = section;
@@ -131,7 +139,7 @@ impl App {
         if self.vk.account.is_some() {
             self.vk.auth_dialog = Some(VkAuthDialog::AccountMenu);
         } else {
-            let _ = open_browser_url(OAUTH_SIGN_IN_URL);
+            let _ = super::browser::open(OAUTH_SIGN_IN_URL);
             self.vk.auth_dialog = Some(VkAuthDialog::TokenInput {
                 input: TextField::default(),
                 status: "Открой ссылку в браузере, войди и вставь URL из адресной строки (blank.html#access_token=...) или сам токен."
@@ -154,17 +162,13 @@ impl App {
     }
 
     pub fn vk_logout(&mut self) {
-        self.vk.account = None;
-        self.vk.auth_dialog = None;
-        self.vk.my_tracks.clear();
-        self.vk.my_loaded = false;
-        self.vk.playlists.clear();
-        self.vk.playlists_loaded = false;
-        self.vk.open_playlist = None;
-        self.vk.rec_tracks.clear();
-        self.vk.rec_loaded = false;
-        self.vk.search_tracks.clear();
-        self.vk.error = None;
+        // Discard pending request IDs too, so late replies cannot restore the old library.
+        self.vk = VkState {
+            section: self.vk.section,
+            session_loaded: true,
+            ..Default::default()
+        };
+        self.hitboxes.invalidate();
         let _ = self.vk_req_tx.send(VkRequest::Logout);
         self.set_status("Выход из VK Музыки выполнен");
     }
@@ -177,7 +181,7 @@ impl App {
                 self.request_vk_my_audio();
             }
             VkSection::Playlists => {
-                self.vk.open_playlist = None;
+                self.vk_back();
                 self.vk.playlists_loaded = false;
                 self.request_vk_playlists();
             }
@@ -199,6 +203,7 @@ impl App {
             return;
         }
         self.vk.section = VkSection::Search;
+        self.vk.search_tracks.clear();
         self.vk.selected = 0;
         self.vk.scroll = 0;
         self.vk.error = None;
@@ -211,6 +216,10 @@ impl App {
     pub fn vk_back(&mut self) {
         if self.vk.section == VkSection::Playlists && self.vk.open_playlist.is_some() {
             self.vk.open_playlist = None;
+            self.vk.playlist_tracks_busy = false;
+            self.vk.playlist_tracks_req = None;
+            self.vk.error = None;
+            self.hitboxes.invalidate();
             self.vk.selected = 0;
             self.vk.scroll = 0;
         }
@@ -229,6 +238,9 @@ impl App {
     pub fn vk_activate_selected(&mut self) {
         if self.vk.account.is_none() {
             self.vk_open_auth_dialog();
+            return;
+        }
+        if self.vk.is_busy() || self.vk.error.is_some() {
             return;
         }
         if self.vk.section == VkSection::Playlists && self.vk.open_playlist.is_none() {
@@ -280,7 +292,7 @@ impl App {
             intent,
             Instant::now(),
         ));
-        self.set_status(&format!("VK: загрузка {} — {}…", track.artist, track.title));
+        self.set_status(format!("VK: загрузка {} — {}…", track.artist, track.title));
         let _ = self.vk_req_tx.send(VkRequest::ResolveAudio {
             req_id,
             track: track.clone(),
@@ -342,7 +354,7 @@ impl App {
                     self.vk.account = Some(user);
                     self.vk.auth_dialog = None;
                     self.vk.error = None;
-                    self.set_status(&format!("VK Музыка: вход выполнен ({name})"));
+                    self.set_status(format!("VK Музыка: вход выполнен ({name})"));
                     self.load_vk_section_if_needed();
                 }
                 VkResponse::LoginResult(Err(err)) => {
@@ -358,29 +370,17 @@ impl App {
                 }
                 VkResponse::MyAudio { req_id, result } if self.vk.my_req == Some(req_id) => {
                     self.vk.my_busy = false;
-                    self.vk.my_loaded = true;
-                    match result {
-                        Ok(tracks) => {
-                            self.vk.my_tracks = tracks;
-                            self.vk.error = None;
-                            self.vk.clamp_selection();
-                        }
-                        Err(err) => self.vk.error = Some(err),
-                    }
+                    self.vk.my_loaded = result.is_ok();
+                    let error = result.map(|tracks| self.vk.my_tracks = tracks).err();
+                    self.vk.finish_load(VkSection::MyAudio, error);
                 }
                 VkResponse::Playlists { req_id, result }
                     if self.vk.playlists_req == Some(req_id) =>
                 {
                     self.vk.playlists_busy = false;
-                    self.vk.playlists_loaded = true;
-                    match result {
-                        Ok(playlists) => {
-                            self.vk.playlists = playlists;
-                            self.vk.error = None;
-                            self.vk.clamp_selection();
-                        }
-                        Err(err) => self.vk.error = Some(err),
-                    }
+                    self.vk.playlists_loaded = result.is_ok();
+                    let error = result.map(|playlists| self.vk.playlists = playlists).err();
+                    self.vk.finish_load(VkSection::Playlists, error);
                 }
                 VkResponse::PlaylistTracks {
                     req_id,
@@ -388,42 +388,23 @@ impl App {
                     result,
                 } if self.vk.playlist_tracks_req == Some(req_id) => {
                     self.vk.playlist_tracks_busy = false;
-                    match result {
-                        Ok(tracks) => {
-                            self.vk.open_playlist = Some((title, tracks));
-                            self.vk.error = None;
-                            self.vk.clamp_selection();
-                        }
-                        Err(err) => {
-                            self.vk.open_playlist = None;
-                            self.vk.error = Some(err);
-                        }
-                    }
+                    let error = result
+                        .map(|tracks| self.vk.open_playlist = Some((title, tracks)))
+                        .err();
+                    self.vk.finish_load(VkSection::Playlists, error);
                 }
                 VkResponse::Recommendations { req_id, result }
                     if self.vk.rec_req == Some(req_id) =>
                 {
                     self.vk.rec_busy = false;
-                    self.vk.rec_loaded = true;
-                    match result {
-                        Ok(tracks) => {
-                            self.vk.rec_tracks = tracks;
-                            self.vk.error = None;
-                            self.vk.clamp_selection();
-                        }
-                        Err(err) => self.vk.error = Some(err),
-                    }
+                    self.vk.rec_loaded = result.is_ok();
+                    let error = result.map(|tracks| self.vk.rec_tracks = tracks).err();
+                    self.vk.finish_load(VkSection::Recommendations, error);
                 }
                 VkResponse::Search { req_id, result } if self.vk.search_req == Some(req_id) => {
                     self.vk.search_busy = false;
-                    match result {
-                        Ok(tracks) => {
-                            self.vk.search_tracks = tracks;
-                            self.vk.error = None;
-                            self.vk.clamp_selection();
-                        }
-                        Err(err) => self.vk.error = Some(err),
-                    }
+                    let error = result.map(|tracks| self.vk.search_tracks = tracks).err();
+                    self.vk.finish_load(VkSection::Search, error);
                 }
                 VkResponse::AudioResolved {
                     req_id,
@@ -457,12 +438,7 @@ impl App {
                             self.pending_stream_meta = Some(meta);
                             self.send_playable(&entry, playable, intent);
                         }
-                        Err(err) => {
-                            self.set_status(&err);
-                            if self.active_tab == SourceTab::Vk {
-                                self.vk.error = Some(err);
-                            }
-                        }
+                        Err(err) => self.set_status(err),
                     }
                 }
                 VkResponse::AudioAdded(res) => match res {
@@ -479,22 +455,102 @@ impl App {
     }
 }
 
-fn open_browser_url(url: &str) -> std::io::Result<()> {
-    #[cfg(windows)]
-    {
-        std::process::Command::new("cmd")
-            .args(["/C", "start", "", url])
-            .spawn()?;
-        Ok(())
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::types::SourceTab;
+
+    #[test]
+    fn a_failed_vk_track_does_not_hide_the_list_or_block_the_next_selection() {
+        let (mut app, _, _) = App::for_test(Default::default());
+        let (requests, rx) = crossbeam_channel::unbounded();
+        let (tx, responses) = crossbeam_channel::unbounded();
+        app.vk_req_tx = requests;
+        app.vk_res_rx = responses;
+        app.active_tab = SourceTab::Vk;
+        app.vk.account = Some(VkUser {
+            uid: 1,
+            display_name: "Test".into(),
+        });
+        app.vk.my_tracks = (1..=2)
+            .map(|audio_id| VkTrackItem {
+                owner_id: 1,
+                audio_id,
+                title: format!("Track {audio_id}"),
+                artist: "Test".into(),
+                access_key: None,
+                duration_ms: None,
+                cover_url: None,
+                stream_url: None,
+                unavailable: false,
+            })
+            .collect();
+
+        app.vk_activate_selected();
+        let VkRequest::ResolveAudio { req_id, track } = rx.try_recv().unwrap() else {
+            panic!("expected a VK playback request");
+        };
+        tx.send(VkResponse::AudioResolved {
+            req_id,
+            track,
+            result: Err("Недоступен".into()),
+        })
+        .unwrap();
+        app.poll_vk();
+        assert_eq!(app.status_msg.as_ref().unwrap().0, "Недоступен");
+        assert_eq!(app.vk.visible_len(), 2);
+        app.move_vk_selection(1);
+        app.vk_activate_selected();
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(VkRequest::ResolveAudio { track, .. }) if track.audio_id == 2
+        ));
     }
-    #[cfg(target_os = "macos")]
-    {
-        std::process::Command::new("open").arg(url).spawn()?;
-        Ok(())
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        std::process::Command::new("xdg-open").arg(url).spawn()?;
-        Ok(())
+
+    #[test]
+    fn stale_vk_replies_after_back_or_logout_are_ignored() {
+        let (mut app, _, _) = App::for_test(Default::default());
+        let (requests, _rx) = crossbeam_channel::unbounded();
+        let (tx, responses) = crossbeam_channel::unbounded();
+        app.vk_req_tx = requests;
+        app.vk_res_rx = responses;
+        app.vk.section = VkSection::Playlists;
+        app.vk.open_playlist = Some(("Old".into(), vec![]));
+        app.vk.playlist_tracks_req = Some(5);
+        app.vk.playlist_tracks_busy = true;
+        app.set_vk_section(VkSection::Playlists);
+        tx.send(VkResponse::PlaylistTracks {
+            req_id: 5,
+            title: "Old".into(),
+            result: Ok(Vec::new()),
+        })
+        .unwrap();
+        app.poll_vk();
+        assert!(app.vk.open_playlist.is_none());
+        assert!(!app.vk.playlist_tracks_busy);
+
+        app.vk.search.set("test");
+        app.submit_vk_search();
+        let req_id = app.vk.search_req.unwrap();
+        assert!(app.vk.current_tracks().is_none());
+        app.set_vk_section(VkSection::MyAudio);
+        tx.send(VkResponse::Search {
+            req_id,
+            result: Err("old search".into()),
+        })
+        .unwrap();
+        app.poll_vk();
+        assert!(app.vk.error.is_none());
+        app.request_vk_my_audio();
+        let req_id = app.vk.my_req.unwrap();
+        app.vk_logout();
+        tx.send(VkResponse::MyAudio {
+            req_id,
+            result: Ok(Vec::new()),
+        })
+        .unwrap();
+        app.poll_vk();
+        assert!(!app.vk.my_loaded);
+        assert!(!app.vk.my_busy);
     }
 }

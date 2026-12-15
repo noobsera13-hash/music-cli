@@ -26,8 +26,7 @@ pub struct YmState {
     pub auth_dialog: Option<YmAuthDialog>,
     pub search: TextField,
     pub search_tracks: Vec<YmTrackItem>,
-    pub search_busy: bool,
-    pub search_req: Option<RequestId>,
+    search_req: Option<(RequestId, String)>,
 
     pub wave_tracks: Vec<YmTrackItem>,
     pub wave_batch_id: Option<String>,
@@ -58,13 +57,25 @@ pub struct YmState {
 
     pub selected: usize,
     pub scroll: usize,
-    pub error: Option<String>,
+    errors: [Option<String>; YmSection::ALL.len()],
     pub(super) pending_resolve:
         Option<(RequestId, QueueEntryId, u64, OpenIntent, std::time::Instant)>,
     pub(super) session_loaded: bool,
 }
 
 impl YmState {
+    pub fn error(&self) -> Option<&str> {
+        self.errors[self.section.index()].as_deref()
+    }
+
+    fn loaded(&mut self, section: YmSection, reset_cursor: bool) {
+        self.errors[section.index()] = None;
+        if self.section == section && reset_cursor {
+            self.selected = 0;
+            self.scroll = 0;
+        }
+    }
+
     pub fn is_busy(&self) -> bool {
         match self.section {
             YmSection::Wave => self.wave_busy,
@@ -76,11 +87,14 @@ impl YmState {
                     self.playlists_busy
                 }
             }
-            YmSection::Search => self.search_busy,
+            YmSection::Search => self.search_req.is_some(),
         }
     }
 
     pub fn current_tracks(&self) -> Option<&[YmTrackItem]> {
+        if self.is_busy() || self.error().is_some() {
+            return None;
+        }
         match self.section {
             YmSection::Wave => Some(&self.wave_tracks),
             YmSection::Likes => Some(&self.likes_tracks),
@@ -93,7 +107,9 @@ impl YmState {
     }
 
     pub fn visible_len(&self) -> usize {
-        if self.section == YmSection::Playlists && self.open_playlist.is_none() {
+        if self.is_busy() || self.error().is_some() {
+            0
+        } else if self.section == YmSection::Playlists && self.open_playlist.is_none() {
             self.playlists.len()
         } else {
             self.current_tracks().map_or(0, <[YmTrackItem]>::len)
@@ -112,6 +128,13 @@ impl YmState {
 }
 
 impl App {
+    fn ym_load_failed(&mut self, section: YmSection, message: String) {
+        if self.active_tab == SourceTab::Yandex && self.ym.section == section {
+            self.set_status(&message);
+        }
+        self.ym.errors[section.index()] = Some(message);
+    }
+
     pub(super) fn init_ym_tab(&mut self) {
         if !self.ym.session_loaded {
             self.ym.session_loaded = true;
@@ -123,22 +146,17 @@ impl App {
 
     pub fn set_ym_section(&mut self, section: YmSection) {
         if self.ym.section == section {
-            if section == YmSection::Playlists && self.ym.open_playlist.is_some() {
-                self.ym.open_playlist = None;
-                self.ym.selected = 0;
-                self.ym.scroll = 0;
-            }
+            self.ym_back();
             return;
         }
         self.ym.section = section;
         self.ym.selected = 0;
         self.ym.scroll = 0;
-        self.ym.error = None;
         self.load_ym_section_if_needed();
     }
 
     pub fn ym_refresh(&mut self) {
-        self.ym.error = None;
+        self.ym.errors[self.ym.section.index()] = None;
         match self.ym.section {
             YmSection::Wave => {
                 self.ym.empty_wave_refills = 0;
@@ -200,8 +218,10 @@ impl App {
     pub fn ym_back(&mut self) {
         if self.ym.section == YmSection::Playlists && self.ym.open_playlist.is_some() {
             self.ym.open_playlist = None;
-            self.ym.selected = 0;
-            self.ym.scroll = 0;
+            self.ym.playlist_tracks_req = None;
+            self.ym.playlist_tracks_busy = false;
+            self.ym.loaded(YmSection::Playlists, true);
+            self.hitboxes.invalidate();
         }
     }
 
@@ -211,18 +231,38 @@ impl App {
             return;
         }
         self.ym.section = YmSection::Search;
-        self.ym.selected = 0;
-        self.ym.scroll = 0;
-        self.ym.error = None;
-        self.ym.search_busy = true;
+        if self
+            .ym
+            .search_req
+            .as_ref()
+            .is_some_and(|(_, text)| text == &query)
+        {
+            return;
+        }
+        self.ym.search_tracks.clear();
+        self.ym.loaded(YmSection::Search, true);
+        self.hitboxes.invalidate();
         let request_id = self.alloc_req();
-        self.ym.search_req = Some(request_id);
-        let _ = self.ym_req_tx.send(YmRequest::Search { request_id, query });
+        self.ym.search_req = Some((request_id, query.clone()));
+        if self
+            .ym_req_tx
+            .send(YmRequest::Search { request_id, query })
+            .is_err()
+        {
+            self.ym.search_req = None;
+            self.ym_load_failed(
+                YmSection::Search,
+                "Поиск Яндекс Музыки прервался. Перезапусти плеер".into(),
+            );
+        }
     }
 
     fn request_ym_wave(&mut self, append: bool) {
         if self.ym.account.is_none() {
-            self.ym.error = Some("Войди в Яндекс Музыку (L), чтобы включить «Мою волну»".into());
+            self.ym_load_failed(
+                YmSection::Wave,
+                "Войди в Яндекс Музыку (L), чтобы включить «Мою волну»".into(),
+            );
             return;
         }
         if self.ym.wave_busy {
@@ -257,7 +297,9 @@ impl App {
             .filter(|item| self.ym.show_all_likes || item.is_music())
             .cloned()
             .collect();
-        self.ym.clamp_selection();
+        if self.ym.section == YmSection::Likes {
+            self.ym.clamp_selection();
+        }
     }
 
     pub fn toggle_ym_likes_filter(&mut self) {
@@ -366,7 +408,10 @@ impl App {
 
     fn request_ym_likes(&mut self) {
         if self.ym.account.is_none() {
-            self.ym.error = Some("Войди в Яндекс Музыку (L), чтобы открыть лайки".into());
+            self.ym_load_failed(
+                YmSection::Likes,
+                "Войди в Яндекс Музыку (L), чтобы открыть лайки".into(),
+            );
             return;
         }
         let request_id = self.alloc_req();
@@ -377,7 +422,10 @@ impl App {
 
     fn request_ym_playlists(&mut self) {
         if self.ym.account.is_none() {
-            self.ym.error = Some("Войди в Яндекс Музыку (L), чтобы открыть плейлисты".into());
+            self.ym_load_failed(
+                YmSection::Playlists,
+                "Войди в Яндекс Музыку (L), чтобы открыть плейлисты".into(),
+            );
             return;
         }
         let request_id = self.alloc_req();
@@ -401,6 +449,9 @@ impl App {
     }
 
     pub fn ym_activate(&mut self) {
+        if self.ym.is_busy() || self.ym.error().is_some() {
+            return;
+        }
         if self.ym.section == YmSection::Playlists && self.ym.open_playlist.is_none() {
             if let Some(playlist) = self.ym.playlists.get(self.ym.selected).cloned() {
                 self.request_ym_playlist_tracks(playlist.kind, playlist.title);
@@ -471,6 +522,9 @@ impl App {
 
     fn reset_ym_account_lists(&mut self) {
         self.ym_leave_wave();
+        self.ym.errors = Default::default();
+        self.ym.search_req = None;
+        self.ym.search_tracks.clear();
         self.ym.wave_tracks.clear();
         self.ym.wave_batches.clear();
         self.ym.wave_batch_id = None;
@@ -548,7 +602,7 @@ impl App {
         };
         match action {
             Action::OpenUrl(url, user_code) => {
-                if open_browser_url(&url) {
+                if super::browser::open(&url) {
                     self.set_status(format!(
                         "Открыл браузер: введи код {user_code} и подтверди вход"
                     ));
@@ -607,7 +661,6 @@ impl App {
                     self.reset_ym_account_lists();
                     self.ym.account = Some(account);
                     self.ym.auth_dialog = None;
-                    self.ym.error = None;
                     self.ym.likes_loaded = false;
                     self.ym.playlists_loaded = false;
                     self.hitboxes.invalidate();
@@ -640,21 +693,16 @@ impl App {
                 YmResponse::SearchResults {
                     request_id, tracks, ..
                 } => {
-                    if self.ym.search_req != Some(request_id) {
+                    if self.ym.search_req.as_ref().map(|(id, _)| *id) != Some(request_id) {
                         continue;
                     }
-                    self.ym.search_busy = false;
+                    self.ym.search_req = None;
                     match tracks {
                         Ok(items) => {
-                            self.ym.error = None;
                             self.ym.search_tracks = items;
-                            self.ym.selected = 0;
-                            self.ym.scroll = 0;
+                            self.ym.loaded(YmSection::Search, true);
                         }
-                        Err(err) => {
-                            self.ym.error = Some(err.clone());
-                            self.set_status(err);
-                        }
+                        Err(err) => self.ym_load_failed(YmSection::Search, err),
                     }
                 }
                 YmResponse::WaveResults {
@@ -668,7 +716,7 @@ impl App {
                     self.ym.wave_busy = false;
                     match result {
                         Ok((tracks, next_batch)) => {
-                            self.ym.error = None;
+                            self.ym.loaded(YmSection::Wave, !append);
                             self.ym.wave_batch_id = next_batch.clone();
                             let mut seen: std::collections::HashSet<_> = if append {
                                 self.ym.wave_tracks.iter().map(|item| item.id).collect()
@@ -722,14 +770,11 @@ impl App {
                             } else {
                                 self.ym.empty_wave_refills = 0;
                                 self.ym.wave_tracks = tracks;
-                                self.ym.selected = 0;
-                                self.ym.scroll = 0;
                             }
                         }
                         Err(err) => {
                             self.ym.wave_waiting = None;
-                            self.ym.error = Some(err.clone());
-                            self.set_status(err);
+                            self.ym_load_failed(YmSection::Wave, err);
                         }
                     }
                 }
@@ -773,15 +818,12 @@ impl App {
                     self.ym.likes_busy = false;
                     match result {
                         Ok(tracks) => {
-                            self.ym.error = None;
+                            self.ym.loaded(YmSection::Likes, false);
                             self.ym.likes_loaded = true;
                             self.ym.all_likes = tracks;
                             self.filter_ym_likes();
                         }
-                        Err(err) => {
-                            self.ym.error = Some(err.clone());
-                            self.set_status(err);
-                        }
+                        Err(err) => self.ym_load_failed(YmSection::Likes, err),
                     }
                 }
                 YmResponse::PlaylistsResults { request_id, result } => {
@@ -791,15 +833,14 @@ impl App {
                     self.ym.playlists_busy = false;
                     match result {
                         Ok(playlists) => {
-                            self.ym.error = None;
+                            self.ym.loaded(YmSection::Playlists, false);
                             self.ym.playlists_loaded = true;
                             self.ym.playlists = playlists;
-                            self.ym.clamp_selection();
+                            if self.ym.section == YmSection::Playlists {
+                                self.ym.clamp_selection();
+                            }
                         }
-                        Err(err) => {
-                            self.ym.error = Some(err.clone());
-                            self.set_status(err);
-                        }
+                        Err(err) => self.ym_load_failed(YmSection::Playlists, err),
                     }
                 }
                 YmResponse::PlaylistTracksResults {
@@ -814,15 +855,10 @@ impl App {
                     self.ym.playlist_tracks_busy = false;
                     match result {
                         Ok(tracks) => {
-                            self.ym.error = None;
+                            self.ym.loaded(YmSection::Playlists, true);
                             self.ym.open_playlist = Some((kind, title, tracks));
-                            self.ym.selected = 0;
-                            self.ym.scroll = 0;
                         }
-                        Err(err) => {
-                            self.ym.error = Some(err.clone());
-                            self.set_status(err);
-                        }
+                        Err(err) => self.ym_load_failed(YmSection::Playlists, err),
                     }
                 }
                 YmResponse::TrackResolved {
@@ -876,26 +912,139 @@ impl App {
     }
 }
 
-fn open_browser_url(url: &str) -> bool {
-    if !(url.starts_with("https://") || url.starts_with("http://")) {
-        return false;
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::AppConfig;
+    use crossbeam_channel::{Receiver, Sender, unbounded};
+
+    fn player() -> (App, Receiver<YmRequest>, Sender<YmResponse>) {
+        let (mut app, _, _) = App::for_test(AppConfig::default());
+        let (tx, requests) = unbounded();
+        let (replies, rx) = unbounded();
+        app.ym_req_tx = tx;
+        app.ym_res_rx = rx;
+        app.active_tab = SourceTab::Yandex;
+        (app, requests, replies)
     }
-    #[cfg(windows)]
-    {
-        std::process::Command::new("cmd")
-            .args(["/C", "start", "", url])
-            .spawn()
-            .is_ok()
+
+    fn item(id: u64) -> YmTrackItem {
+        YmTrackItem {
+            id,
+            title: format!("Track {id}"),
+            artist: "Artist".into(),
+            album: String::new(),
+            album_id: None,
+            duration_ms: None,
+            cover_url: None,
+            available: true,
+            kind: None,
+        }
     }
-    #[cfg(target_os = "macos")]
-    {
-        std::process::Command::new("open").arg(url).spawn().is_ok()
+
+    #[test]
+    fn search_never_plays_hidden_results_or_moves_the_cursor_in_likes() {
+        let (mut app, requests, replies) = player();
+        app.ym.search_tracks.push(item(1));
+        app.ym.search.set("another");
+        app.submit_ym_search();
+        let YmRequest::Search { request_id, .. } = requests.try_recv().unwrap() else {
+            panic!("no search request")
+        };
+        app.ym_activate();
+        assert!(app.queue.current().is_none());
+        app.ym.likes_tracks = vec![item(1), item(2)];
+        app.set_ym_section(YmSection::Likes);
+        app.ym.selected = 1;
+        app.ym.scroll = 1;
+        replies
+            .send(YmResponse::SearchResults {
+                request_id,
+                tracks: Ok(vec![item(3)]),
+            })
+            .unwrap();
+        app.poll_ym();
+        assert_eq!((app.ym.selected, app.ym.scroll), (1, 1));
+        assert_eq!(app.ym.search_tracks[0].id, 3);
     }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        std::process::Command::new("xdg-open")
-            .arg(url)
-            .spawn()
-            .is_ok()
+
+    #[test]
+    fn a_late_search_error_stays_in_search_and_duplicate_submissions_are_coalesced() {
+        let (mut app, requests, replies) = player();
+        app.ym.search.set("old");
+        app.submit_ym_search();
+        app.submit_ym_search();
+        let YmRequest::Search {
+            request_id: old, ..
+        } = requests.try_recv().unwrap()
+        else {
+            panic!("no search request")
+        };
+        assert!(requests.is_empty());
+        app.ym.search.set("new");
+        app.submit_ym_search();
+        let YmRequest::Search { request_id, .. } = requests.try_recv().unwrap() else {
+            panic!("no search request")
+        };
+        replies
+            .send(YmResponse::SearchResults {
+                request_id: old,
+                tracks: Ok(vec![item(1)]),
+            })
+            .unwrap();
+        app.poll_ym();
+        assert!(app.ym.is_busy());
+        assert!(app.ym.search_tracks.is_empty());
+        app.ym.likes_tracks.push(item(2));
+        app.set_ym_section(YmSection::Likes);
+        replies
+            .send(YmResponse::SearchResults {
+                request_id,
+                tracks: Err("timeout".into()),
+            })
+            .unwrap();
+        app.poll_ym();
+        assert!(app.ym.error().is_none());
+        assert_eq!(app.ym.visible_len(), 1);
+        app.set_ym_section(YmSection::Search);
+        assert_eq!(app.ym.error(), Some("timeout"));
+        assert!(!app.ym.is_busy());
+        drop(requests);
+        app.ym_refresh();
+        assert!(!app.ym.is_busy());
+        assert!(app.ym.error().unwrap().contains("прервался"));
+    }
+
+    #[test]
+    fn backing_out_ignores_a_late_playlist_response() {
+        for use_f3 in [false, true] {
+            let (mut app, requests, replies) = player();
+            app.set_ym_section(YmSection::Playlists);
+            app.request_ym_playlist_tracks(7, "Old".into());
+            let YmRequest::LoadPlaylistTracks {
+                request_id,
+                kind,
+                title,
+            } = requests.try_recv().unwrap()
+            else {
+                panic!("no playlist request")
+            };
+            if use_f3 {
+                app.set_ym_section(YmSection::Playlists);
+            } else {
+                app.ym_back();
+            }
+            assert!(!app.ym.playlist_tracks_busy);
+            replies
+                .send(YmResponse::PlaylistTracksResults {
+                    request_id,
+                    kind,
+                    title,
+                    result: Ok(vec![item(1)]),
+                })
+                .unwrap();
+            app.poll_ym();
+            assert!(app.ym.open_playlist.is_none());
+        }
     }
 }

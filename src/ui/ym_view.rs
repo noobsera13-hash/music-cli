@@ -78,9 +78,9 @@ pub fn draw_ym_list(frame: &mut Frame, app: &mut App, mut area: Rect) {
         return;
     }
 
-    if let Some(error) = &app.ym.error {
+    if let Some(error) = app.ym.error() {
         frame.render_widget(
-            Paragraph::new(error.as_str())
+            Paragraph::new(error)
                 .style(Style::default().fg(Color::LightRed))
                 .wrap(Wrap { trim: true }),
             area,

@@ -6,7 +6,7 @@ use crate::ui::hitboxes::{HitAction, HitLayer, HitboxRegistry};
 use crate::ui::keymap::command_key;
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
@@ -26,6 +26,7 @@ pub enum Action {
     DownloadFolder,
     SubmitDownloadFolder,
     SaveRemote,
+    PlaySelected,
     PlayAll,
 }
 
@@ -60,6 +61,13 @@ pub fn activate(app: &mut App, action: Action) {
         Action::DownloadFolder => app.choose_playlist_download_folder(true),
         Action::SaveRemote => app.save_remote_track(),
         Action::SubmitDownloadFolder => app.submit_playlist_download_folder(),
+        Action::PlaySelected => {
+            if let Some(Screen::Details(index)) = app.playlists.screen
+                && let Some(entry) = app.playlists.selected_entry()
+            {
+                app.play_imported_playlist(index, Some(entry));
+            }
+        }
         Action::PlayAll => {
             if let Some(Screen::Details(index)) = app.playlists.screen {
                 app.play_imported_playlist(index, None);
@@ -86,13 +94,9 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         }
         (Some(Screen::Browse), Some(KeyCode::Char('i' | 'I'))) => activate(app, Action::Import),
         (Some(Screen::Browse), Some(KeyCode::Enter)) => app.open_selected_playlist(),
-        (Some(Screen::Details(index)), Some(KeyCode::Enter)) => {
-            if let Some(entry) = app.playlists.selected_entry() {
-                app.play_imported_playlist(index, Some(entry));
-            }
-        }
+        (Some(Screen::Details(_)), Some(KeyCode::Enter)) => activate(app, Action::PlaySelected),
         (Some(Screen::Details(_)), Some(KeyCode::Tab)) => {
-            let next = app.playlists.filter.next();
+            let next = app.playlists.filter.next(app.playlists.counts.remote > 0);
             activate(app, Action::Filter(next));
         }
         (Some(Screen::Details(_)), Some(KeyCode::Char('a' | 'A'))) => {
@@ -103,6 +107,11 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         }
         (Some(Screen::Details(_)), Some(KeyCode::Char('y' | 'Y'))) => {
             activate(app, Action::Filter(EntryFilter::YouTube))
+        }
+        (Some(Screen::Details(_)), Some(KeyCode::Char('r' | 'R')))
+            if app.playlists.counts.remote > 0 =>
+        {
+            activate(app, Action::Filter(EntryFilter::Remote))
         }
         (Some(Screen::Details(_)), Some(KeyCode::Char('s' | 'S'))) => {
             activate(app, Action::Filter(EntryFilter::Missed))
@@ -236,17 +245,27 @@ fn add_button(
     frame: &mut Frame,
     hitboxes: &mut HitboxRegistry,
     area: Rect,
-    offset: &mut u16,
+    cursor: &mut Position,
     label: &str,
     action: Action,
 ) {
+    if area.is_empty() {
+        return;
+    }
+    let width = super::icons::cells(label);
+    if cursor.x > 0 && cursor.x.saturating_add(width) > area.width {
+        cursor.y += 1;
+        cursor.x = 0;
+    }
+    if cursor.y >= area.height {
+        return;
+    }
     let position = Rect::new(
-        area.x.saturating_add(*offset),
-        area.y,
-        super::icons::cells(label),
+        area.x + cursor.x,
+        area.y + cursor.y,
+        width.min(area.width),
         1,
-    )
-    .intersection(area);
+    );
     frame.render_widget(
         Paragraph::new(label).style(Style::new().fg(Color::Cyan)),
         position,
@@ -257,7 +276,7 @@ fn add_button(
         HitAction::Playlists(action),
         HitLayer::Modal,
     );
-    *offset = offset.saturating_add(super::icons::cells(label) + 2);
+    cursor.x = cursor.x.saturating_add(width + 2);
 }
 
 pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
@@ -284,10 +303,16 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
         .border_style(Style::new().fg(Color::Rgb(83, 106, 127)));
     let inner = block.inner(popup);
     frame.render_widget(block, popup);
-    let [body, footer] = Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(inner);
+    let footer_rows = match (screen, inner.width) {
+        (Screen::Details(_), ..30) => 3,
+        (Screen::Details(_), ..80) => 2,
+        _ => 1,
+    };
+    let [body, footer] =
+        Layout::vertical([Constraint::Min(0), Constraint::Length(footer_rows)]).areas(inner);
     let dim = Color::Rgb(159, 173, 194);
     let hitboxes = &mut app.hitboxes;
-    let mut button = 0;
+    let mut button = Position::default();
     match screen {
         Screen::Browse => {
             let playlists = &state.store.playlists;
@@ -344,7 +369,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
                 } else if screen == Screen::SaveRemote {
                     "Введи название существующего или нового плейлиста."
                 } else {
-                    "Вставь ссылку Spotify или путь к M3U, M3U8, CSV, TXT или JSON."
+                    "Ссылка Spotify, Deezer, Apple Music или путь к M3U, M3U8, CSV, TXT, JSON."
                 },
                 dim,
             );
@@ -449,14 +474,19 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
                     .style(Style::new().add_modifier(Modifier::BOLD)),
                 name,
             );
-            let totals = playlist.counts();
-            let mut offset = 0;
+            let totals = state.counts;
+            let mut offset = Position::default();
             for (filter, name, count) in [
                 (EntryFilter::All, "A Все", playlist.entries.len()),
                 (EntryFilter::Local, "L Локально", totals.local),
                 (EntryFilter::YouTube, "Y YouTube", totals.youtube),
+                (EntryFilter::Remote, "R Стриминги", totals.remote),
                 (EntryFilter::Missed, "S Пропуски", totals.missed),
             ] {
+                if filter == EntryFilter::Remote && count == 0 {
+                    continue;
+                }
+                let name = if counts.width < 48 { &name[..1] } else { name };
                 let label = if state.filter == filter {
                     format!("[{name} {count}]")
                 } else {
@@ -517,12 +547,17 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
                 );
                 message(frame, selected, &text, color);
             }
+            let compact = footer.width < 54;
             add_button(
                 frame,
                 hitboxes,
                 footer,
                 &mut button,
-                "F5 Играть все",
+                if compact {
+                    "F5 Все"
+                } else {
+                    "F5 Играть все"
+                },
                 Action::PlayAll,
             );
             add_button(
@@ -542,7 +577,11 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
                 hitboxes,
                 footer,
                 &mut button,
-                "C Копировать пропуски",
+                if compact {
+                    "C Пропуски"
+                } else {
+                    "C Копировать пропуски"
+                },
                 Action::CopyMissed,
             );
             add_button(
@@ -553,16 +592,17 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
                 "Esc Назад",
                 Action::Back,
             );
-            message(
+            add_button(
                 frame,
-                Rect::new(
-                    footer.x.saturating_add(button),
-                    footer.y,
-                    footer.width.saturating_sub(button),
-                    1,
-                ),
-                "Enter играть с выбранного",
-                dim,
+                hitboxes,
+                footer,
+                &mut button,
+                if compact {
+                    "Enter Играть"
+                } else {
+                    "Enter Играть отсюда"
+                },
+                Action::PlaySelected,
             );
         }
     }
@@ -605,8 +645,69 @@ mod tests {
         assert_eq!(app.playlists.visible_entries, [1]);
         press(&mut app, KeyCode::Tab);
         assert_eq!(app.playlists.filter, EntryFilter::YouTube);
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(app.playlists.filter, EntryFilter::Missed);
         app.open_selected_playlist();
         assert_eq!(app.playlists.visible_entries, [0, 1, 2]);
+    }
+
+    #[test]
+    fn remote_filter_keeps_original_rows_and_all_buttons_fit_on_small_terminals() {
+        use ratatui::{Terminal, backend::TestBackend};
+        let (mut app, _, _) = App::for_test(AppConfig::default());
+        let mut mixed = playlist();
+        for resolution in [
+            json!({"Yandex": {"id": 1, "title": "a", "artist": "", "album": "", "available": true}}),
+            json!({"SoundCloud": {"id": "2", "title": "b", "artist": ""}}),
+            json!({"Spotify": {"uri": "spotify:track:3", "title": "c", "artist": "", "album": "", "duration_ms": 3000}}),
+            json!({"Vk": {"owner_id": 1, "audio_id": 4, "title": "d", "artist": ""}}),
+        ] {
+            mixed.entries.push(ImportedEntry {
+                original: Default::default(),
+                resolution: serde_json::from_value(resolution).unwrap(),
+            });
+        }
+        app.playlists.store.playlists.push(mixed);
+        app.open_selected_playlist();
+        let press = |app: &mut App, code| handle_key(app, KeyEvent::new(code, KeyModifiers::NONE));
+        press(&mut app, KeyCode::Char('y'));
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(app.playlists.filter, EntryFilter::Remote);
+        assert_eq!(app.playlists.visible_entries, [3, 4, 5, 6]);
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(app.playlists.filter, EntryFilter::Missed);
+        press(&mut app, KeyCode::Char('к')); // R on the Russian layout
+        assert_eq!(app.playlists.selected_entry(), Some(3));
+        press(&mut app, KeyCode::End);
+        assert_eq!(app.playlists.selected_entry(), Some(6));
+
+        for width in [32, 36, 40, 56, 64, 80, 92, 126] {
+            let mut terminal = Terminal::new(TestBackend::new(width, 24)).unwrap();
+            terminal
+                .draw(|frame| {
+                    let area = frame.area();
+                    app.hitboxes.begin_frame(area, true);
+                    draw(frame, &mut app, area);
+                })
+                .unwrap();
+            for action in [
+                Action::Filter(EntryFilter::Remote),
+                Action::Filter(EntryFilter::Missed),
+                Action::PlayAll,
+                Action::Download,
+                Action::CopyMissed,
+                Action::Back,
+                Action::PlaySelected,
+            ] {
+                let action = HitAction::Playlists(action);
+                let target = app
+                    .hitboxes
+                    .target(&action)
+                    .unwrap_or_else(|| panic!("missing {action:?} at {width}"));
+                let pos = Position::new(target.rect.x, target.rect.y);
+                assert_eq!(app.hitboxes.hit(pos, true), Some(target));
+            }
+        }
     }
 
     #[test]
