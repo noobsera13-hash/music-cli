@@ -61,11 +61,22 @@ pub fn handle_event(app: &mut App, evt: Event) {
                 &mut app.sc.auth_dialog
             {
                 input.insert(&text);
+            } else if let Some(crate::app::vk::VkAuthDialog::TokenInput { input, .. }) =
+                &mut app.vk.auth_dialog
+            {
+                input.insert(&text);
             } else if let Some(edit) = app.settings.edit.as_mut() {
                 edit.input.insert(&text);
             } else if app.show_folder_picker {
                 app.folder_input.insert(&text);
-            } else if app.playlists.screen == Some(crate::app::playlists::Screen::Input) {
+            } else if matches!(
+                app.playlists.screen,
+                Some(
+                    crate::app::playlists::Screen::Input
+                        | crate::app::playlists::Screen::DownloadFolder(_)
+                        | crate::app::playlists::Screen::SaveRemote
+                )
+            ) {
                 app.playlists.input.insert(&text);
                 app.playlists.message = None;
             } else if app.search_focused && !app.has_modal() {
@@ -163,11 +174,18 @@ fn handle_key(app: &mut App, key: KeyEvent) {
         return;
     }
 
+    if app.vk.auth_dialog.is_some() {
+        handle_vk_auth_key(app, key);
+        app.hitboxes.invalidate();
+        return;
+    }
+
     if app.show_settings {
         if let Some(code) = command_key(key) {
             let action = match code {
                 KeyCode::Esc | KeyCode::Char('o' | 'O' | 'q' | 'Q') => Some(SettingsAction::Close),
                 KeyCode::Char('c' | 'C') => Some(SettingsAction::LibraryFolder),
+                KeyCode::Char('r' | 'R') => Some(SettingsAction::RefreshDevices),
                 #[cfg(windows)]
                 KeyCode::Char('m' | 'M') => Some(SettingsAction::OutputMode),
                 KeyCode::Char('i' | 'I') => Some(SettingsAction::InstallHelper),
@@ -229,6 +247,11 @@ fn handle_key(app: &mut App, key: KeyEvent) {
         return;
     }
 
+    if code == KeyCode::F(9) {
+        app.add_remote_track(key.modifiers.contains(KeyModifiers::SHIFT));
+        return;
+    }
+
     if code == KeyCode::F(7) {
         app.toggle_playlists();
         return;
@@ -272,18 +295,70 @@ fn handle_key(app: &mut App, key: KeyEvent) {
                 app.ym_refresh();
                 return;
             }
+            KeyCode::F(6) if app.ym.section == crate::core::ym::model::YmSection::Likes => {
+                app.toggle_ym_likes_filter();
+                return;
+            }
             _ => {}
         }
     }
 
     if app.active_tab == SourceTab::SoundCloud && app.view_mode == PlayerView::Split {
         match code {
-            KeyCode::F(n @ 1..=3) => {
+            KeyCode::F(n @ 1..=4) => {
                 app.set_sc_section(crate::core::sc::model::ScSection::ALL[usize::from(n - 1)]);
                 return;
             }
             KeyCode::F(5) => {
                 app.sc_refresh();
+                return;
+            }
+            KeyCode::F(6) if app.sc.section == crate::core::sc::model::ScSection::Discover => {
+                app.request_sc_discover(true);
+                return;
+            }
+            _ => {}
+        }
+    }
+
+    if app.active_tab == SourceTab::Spotify && app.view_mode == PlayerView::Split {
+        match code {
+            KeyCode::F(1) => {
+                app.set_spotify_section(crate::core::spotify::SpSection::Liked);
+                return;
+            }
+            KeyCode::F(2) => {
+                app.set_spotify_section(crate::core::spotify::SpSection::Playlists);
+                return;
+            }
+            KeyCode::F(3) => {
+                app.set_spotify_section(crate::core::spotify::SpSection::Albums);
+                return;
+            }
+            KeyCode::F(5) => {
+                app.spotify_refresh();
+                return;
+            }
+            _ => {}
+        }
+    }
+
+    if app.active_tab == SourceTab::Vk && app.view_mode == PlayerView::Split {
+        match code {
+            KeyCode::F(1) => {
+                app.set_vk_section(crate::core::vk::model::VkSection::MyAudio);
+                return;
+            }
+            KeyCode::F(2) => {
+                app.set_vk_section(crate::core::vk::model::VkSection::Playlists);
+                return;
+            }
+            KeyCode::F(3) => {
+                app.set_vk_section(crate::core::vk::model::VkSection::Recommendations);
+                return;
+            }
+            KeyCode::F(5) => {
+                app.vk_refresh();
                 return;
             }
             _ => {}
@@ -327,6 +402,12 @@ fn handle_key(app: &mut App, key: KeyEvent) {
                 && app.sc.open_playlist.is_some()
             {
                 app.sc_back();
+            } else if app.active_tab == SourceTab::Spotify && app.spotify_back() {
+            } else if app.active_tab == SourceTab::Vk
+                && app.vk.section == crate::core::vk::model::VkSection::Playlists
+                && app.vk.open_playlist.is_some()
+            {
+                app.vk_back();
             } else if !app.search_field().as_str().is_empty() {
                 app.search_field_mut().clear();
                 refresh_local_search(app);
@@ -347,6 +428,10 @@ fn handle_key(app: &mut App, key: KeyEvent) {
                     SourceTab::Radio => {}
                     SourceTab::Yandex => app.ym_back(),
                     SourceTab::SoundCloud => app.sc_back(),
+                    SourceTab::Spotify => {
+                        app.spotify_back();
+                    }
+                    SourceTab::Vk => app.vk_back(),
                 }
             }
         }
@@ -374,6 +459,8 @@ fn handle_key(app: &mut App, key: KeyEvent) {
                 SourceTab::Radio => app.radio_selected = 0,
                 SourceTab::Yandex => app.ym.selected = 0,
                 SourceTab::SoundCloud => app.sc.selected = 0,
+                SourceTab::Spotify => app.spotify.selected = 0,
+                SourceTab::Vk => app.vk.selected = 0,
             }
         }
         KeyCode::End => {
@@ -391,6 +478,12 @@ fn handle_key(app: &mut App, key: KeyEvent) {
                 }
                 SourceTab::SoundCloud if app.sc.visible_len() > 0 => {
                     app.sc.selected = app.sc.visible_len() - 1;
+                }
+                SourceTab::Spotify if app.spotify.visible_len() > 0 => {
+                    app.spotify.selected = app.spotify.visible_len() - 1;
+                }
+                SourceTab::Vk if app.vk.visible_len() > 0 => {
+                    app.vk.selected = app.vk.visible_len() - 1;
                 }
                 _ => {}
             }
@@ -417,6 +510,9 @@ fn handle_key(app: &mut App, key: KeyEvent) {
         KeyCode::Char('p') | KeyCode::Char('P') => app.prev_track(),
         KeyCode::Char('+' | '=' | ']' | '}') => app.adjust_volume(0.05),
         KeyCode::Char('-' | '[' | '{') => app.adjust_volume(-0.05),
+        KeyCode::Char('<') => app.adjust_playback_speed(-0.1),
+        KeyCode::Char('>') => app.adjust_playback_speed(0.1),
+        KeyCode::Char('0') => app.set_playback_speed(1.0),
         KeyCode::Char('z') | KeyCode::Char('Z') => app.toggle_shuffle(),
         KeyCode::Char('r') | KeyCode::Char('R') => app.cycle_repeat(),
         KeyCode::Char('v') | KeyCode::Char('V') => app.cycle_cover_mode(),
@@ -428,7 +524,9 @@ fn handle_key(app: &mut App, key: KeyEvent) {
         {
             app.ytm_start_mix()
         }
-        KeyCode::Char('d') | KeyCode::Char('D') => app.download_selected_yt(),
+        KeyCode::Char('d' | 'D') => {
+            app.download_selected_yt(key.modifiers.contains(KeyModifiers::SHIFT))
+        }
         KeyCode::Char('i') | KeyCode::Char('I') => {
             if app.active_tab == SourceTab::YouTube && !app.ytm.capabilities.helper {
                 app.install_yt_dlp();
@@ -440,7 +538,19 @@ fn handle_key(app: &mut App, key: KeyEvent) {
         KeyCode::Char('l' | 'L') if app.active_tab == SourceTab::SoundCloud => {
             app.open_sc_auth_dialog();
         }
-        KeyCode::Char('b') | KeyCode::Char('B') => app.toggle_favorite_radio(),
+        KeyCode::Char('l' | 'L') if app.active_tab == SourceTab::Spotify => {
+            app.spotify_login_or_logout();
+        }
+        KeyCode::Char('l' | 'L') if app.active_tab == SourceTab::Vk => {
+            app.vk_open_auth_dialog();
+        }
+        KeyCode::Char('b' | 'B') if app.active_tab == SourceTab::Yandex => {
+            app.ym_like_selected(key.modifiers.contains(KeyModifiers::SHIFT))
+        }
+        KeyCode::Char('b' | 'B') if app.active_tab == SourceTab::Vk => {
+            app.vk_add_selected_to_my_audio();
+        }
+        KeyCode::Char('b' | 'B') => app.toggle_favorite_radio(),
         KeyCode::Char('s') => app.cycle_sort(false),
         KeyCode::Char('S') => app.cycle_sort(true),
         KeyCode::Char('1') => app.switch_tab(SourceTab::Local),
@@ -448,6 +558,8 @@ fn handle_key(app: &mut App, key: KeyEvent) {
         KeyCode::Char('3') => app.switch_tab(SourceTab::Radio),
         KeyCode::Char('4') => app.switch_tab(SourceTab::Yandex),
         KeyCode::Char('5') => app.switch_tab(SourceTab::SoundCloud),
+        KeyCode::Char('6') => app.switch_tab(SourceTab::Spotify),
+        KeyCode::Char('7') => app.switch_tab(SourceTab::Vk),
         _ => {}
     }
 }
@@ -471,6 +583,34 @@ fn handle_sc_auth_key(app: &mut App, key: KeyEvent) {
     match command_key(key) {
         Some(KeyCode::Esc) => app.close_sc_auth_dialog(),
         Some(KeyCode::Enter) => app.submit_sc_auth_dialog(),
+        _ => {}
+    }
+}
+
+fn handle_vk_auth_key(app: &mut App, key: KeyEvent) {
+    if let Some(crate::app::vk::VkAuthDialog::TokenInput { input, .. }) = &mut app.vk.auth_dialog {
+        input.handle_key(key);
+    }
+    match command_key(key) {
+        Some(KeyCode::Esc) => app.vk.auth_dialog = None,
+        Some(KeyCode::Enter) => {
+            if matches!(
+                app.vk.auth_dialog,
+                Some(crate::app::vk::VkAuthDialog::AccountMenu)
+            ) {
+                app.vk_logout();
+            } else {
+                app.vk_submit_token();
+            }
+        }
+        Some(KeyCode::Char('x' | 'X'))
+            if matches!(
+                app.vk.auth_dialog,
+                Some(crate::app::vk::VkAuthDialog::AccountMenu)
+            ) =>
+        {
+            app.vk_logout();
+        }
         _ => {}
     }
 }
@@ -554,6 +694,8 @@ fn handle_mouse(app: &mut App, mouse: MouseEvent) {
             HitAction::Tab(tab) => app.switch_tab(tab),
             HitAction::YmSection(section) => app.set_ym_section(section),
             HitAction::ScSection(section) => app.set_sc_section(section),
+            HitAction::SpSection(section) => app.set_spotify_section(section),
+            HitAction::VkSection(section) => app.set_vk_section(section),
             HitAction::LocalTab(view) => app.switch_local_view(view),
             HitAction::LocalBreadcrumb(depth) => app.go_to_local_depth(depth),
             HitAction::PlayFolder => app.play_local_folder(),
@@ -775,6 +917,12 @@ mod tests {
         press(&mut app, KeyCode::Char('E'));
         assert_eq!(app.config.visualizer_mode, VisualizerMode::Bars);
         press(&mut app, KeyCode::Char('У'));
+        assert_eq!(app.config.visualizer_mode, VisualizerMode::Scope);
+        press(&mut app, KeyCode::Char('e'));
+        assert_eq!(app.config.visualizer_mode, VisualizerMode::Vectorscope);
+        press(&mut app, KeyCode::Char('e'));
+        assert_eq!(app.config.visualizer_mode, VisualizerMode::Ring);
+        press(&mut app, KeyCode::Char('e'));
         assert_eq!(app.config.visualizer_mode, VisualizerMode::Off);
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
         terminal

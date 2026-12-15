@@ -235,7 +235,15 @@ fn account_status_line(app: &App) -> Line<'static> {
                 Style::default().fg(Color::Green),
             ),
             Span::styled(
-                "  · L: аккаунт · F5: обновить",
+                if app.ym.section == YmSection::Likes {
+                    if app.ym.show_all_likes {
+                        " · F6: только музыка · B: лайк/снять"
+                    } else {
+                        " · F6: все типы · B: лайк/снять"
+                    }
+                } else {
+                    " · L: аккаунт · B: лайк/снять · F9: в плейлист"
+                },
                 Style::default().fg(Color::Rgb(120, 130, 148)),
             ),
         ])
@@ -246,7 +254,7 @@ fn account_status_line(app: &App) -> Line<'static> {
                 Style::default().fg(Color::Rgb(180, 140, 90)),
             ),
             Span::styled(
-                "· L: войти (код или токен) · / поиск работает и без входа",
+                "· L: войти · после входа F1: Моя волна · /: поиск",
                 Style::default().fg(Color::Rgb(120, 130, 148)),
             ),
         ])
@@ -282,7 +290,7 @@ pub fn draw_ym_auth_dialog(frame: &mut Frame, app: &App, area: Rect) {
             if let Some(code) = code {
                 lines.push(Line::from(vec![
                     Span::styled(
-                        "1. Открой: ",
+                        "1. Нажми Enter или открой в браузере ",
                         Style::default().fg(Color::Rgb(150, 161, 181)),
                     ),
                     Span::styled(
@@ -294,7 +302,7 @@ pub fn draw_ym_auth_dialog(frame: &mut Frame, app: &App, area: Rect) {
                 ]));
                 lines.push(Line::from(vec![
                     Span::styled(
-                        "2. Введи код: ",
+                        "2. Введи в браузере код ",
                         Style::default().fg(Color::Rgb(150, 161, 181)),
                     ),
                     Span::styled(
@@ -304,7 +312,9 @@ pub fn draw_ym_auth_dialog(frame: &mut Frame, app: &App, area: Rect) {
                             .add_modifier(Modifier::BOLD),
                     ),
                 ]));
-                lines.push(Line::from(""));
+                lines.push(Line::from(
+                    "3. Подтверди вход в браузере. Здесь дождись статуса, затем нажми F1.",
+                ));
             }
             lines.push(Line::from(Span::styled(
                 status.clone(),

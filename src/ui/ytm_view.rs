@@ -477,6 +477,36 @@ mod tests {
     }
 
     #[test]
+    fn source_tabs_and_playlist_shortcut_have_separate_click_targets() {
+        for width in [24, 56, 65, 80, 100] {
+            let (mut app, _, _) = App::for_test(AppConfig::default());
+            let mut terminal = Terminal::new(TestBackend::new(width, 24)).unwrap();
+            let screen = draw(&mut terminal, &mut app);
+            if width >= 80 {
+                assert!(screen.contains("4 яндекс"));
+                assert!(screen.contains("5 soundcloud"));
+                assert!(screen.contains("6 spotify"));
+                assert!(screen.contains("7 vk"));
+            }
+            for tab in [
+                SourceTab::Yandex,
+                SourceTab::SoundCloud,
+                SourceTab::Spotify,
+                SourceTab::Vk,
+            ] {
+                click(&mut app, HitAction::Tab(tab));
+                assert_eq!(app.active_tab, tab, "width {width}");
+                draw(&mut terminal, &mut app);
+            }
+            click(
+                &mut app,
+                HitAction::Playlists(crate::ui::playlists::Action::Toggle),
+            );
+            assert!(app.playlists.screen.is_some());
+        }
+    }
+
+    #[test]
     fn source_tabs_stay_in_place_and_home_renders_centered_controls_and_cover_grid() {
         for (width, height) in [(80, 24), (120, 36)] {
             let (mut app, _, _) = App::for_test(AppConfig::default());
@@ -487,14 +517,20 @@ mod tests {
             };
             draw(&mut terminal, &mut app);
             let split_tabs = tabs(&app);
-            assert_eq!(
-                split_tabs,
+            let expected = if width >= 82 {
                 [
                     Rect::new(0, 0, 11, 1),
                     Rect::new(14, 0, 9, 1),
-                    Rect::new(26, 0, 7, 1)
+                    Rect::new(26, 0, 7, 1),
                 ]
-            );
+            } else {
+                [
+                    Rect::new(0, 0, 11, 1),
+                    Rect::new(12, 0, 9, 1),
+                    Rect::new(22, 0, 7, 1),
+                ]
+            };
+            assert_eq!(split_tabs, expected);
             click(&mut app, HitAction::Tab(SourceTab::Radio));
             draw(&mut terminal, &mut app);
             assert_eq!(tabs(&app), split_tabs);

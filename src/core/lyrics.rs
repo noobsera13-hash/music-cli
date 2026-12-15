@@ -94,6 +94,8 @@ pub fn spawn_lyrics_worker() -> (Sender<LyricsRequest>, Receiver<LyricsLoaded>) 
         .name("lyrics-worker".into())
         .spawn(move || {
             let agent = ureq::Agent::config_builder()
+                .proxy(None)
+                .middleware(crate::core::proxy::route)
                 .timeout_global(Some(Duration::from_secs(7)))
                 .user_agent("term-player/0.1 (https://github.com/local/term-player)")
                 .build()

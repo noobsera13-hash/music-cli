@@ -63,6 +63,8 @@ pub struct YmTrackItem {
     pub duration_ms: Option<u64>,
     pub cover_url: Option<String>,
     pub available: bool,
+    #[serde(default)]
+    pub kind: Option<String>,
 }
 
 impl std::fmt::Debug for YmTrackItem {
@@ -77,6 +79,12 @@ impl std::fmt::Debug for YmTrackItem {
 }
 
 impl YmTrackItem {
+    pub fn is_music(&self) -> bool {
+        self.kind
+            .as_deref()
+            .is_none_or(|kind| matches!(kind, "track" | "music"))
+    }
+
     pub fn api_id(&self) -> String {
         match self.album_id {
             Some(album_id) => format!("{}:{album_id}", self.id),
@@ -178,6 +186,8 @@ fn default_expiry() -> u64 {
 pub(crate) struct RawTrack {
     #[serde(deserialize_with = "de_u64")]
     pub id: u64,
+    #[serde(default, rename = "type")]
+    pub kind: Option<String>,
     #[serde(default)]
     pub title: Option<String>,
     #[serde(default)]
@@ -257,6 +267,7 @@ impl From<RawTrack> for YmTrackItem {
             duration_ms: raw.duration_ms,
             cover_url,
             available: raw.available,
+            kind: raw.kind,
         }
     }
 }

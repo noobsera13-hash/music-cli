@@ -11,9 +11,12 @@ pub(crate) mod lyrics_attachment;
 pub mod player_pane;
 mod playlists;
 mod sc_view;
+pub mod scope;
 pub mod settings;
+mod spotify_view;
 pub mod terminal_graphics;
 pub mod text_input;
+mod vk_view;
 mod ym_view;
 mod ytm_account;
 mod ytm_view;
@@ -69,24 +72,38 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         if app.view_mode != PlayerView::Split {
             zen_view::draw(frame, app, main_area);
         } else {
-            // Clean CLI split: left player (~42%), 3-col divider with subtle vertical line, right list (~58%)
-            let cols = Layout::default()
-                .direction(Direction::Horizontal)
-                .constraints([
-                    Constraint::Length(2),      // Left margin
-                    Constraint::Percentage(40), // Player column
-                    Constraint::Length(3),      // Subtle vertical separator
-                    Constraint::Min(20),        // Library column
-                    Constraint::Length(2),      // Right margin
-                ])
-                .split(main_area);
+            // Adaptive split: compact margins on narrow terminals (< 90 cols)
+            let cols = if main_area.width < 90 {
+                Layout::default()
+                    .direction(Direction::Horizontal)
+                    .constraints([
+                        Constraint::Length(0),
+                        Constraint::Percentage(38),
+                        Constraint::Length(1),
+                        Constraint::Min(20),
+                        Constraint::Length(0),
+                    ])
+                    .split(main_area)
+            } else {
+                Layout::default()
+                    .direction(Direction::Horizontal)
+                    .constraints([
+                        Constraint::Length(2),      // Left margin
+                        Constraint::Percentage(40), // Player column
+                        Constraint::Length(3),      // Subtle vertical separator
+                        Constraint::Min(20),        // Library column
+                        Constraint::Length(2),      // Right margin
+                    ])
+                    .split(main_area)
+            };
 
             player_pane::draw(frame, app, cols[1]);
 
+            let sep_ch = if cols[2].width >= 3 { " │ " } else { "│" };
             let vlines: Vec<Line> = (0..cols[2].height)
                 .map(|_| {
                     Line::from(Span::styled(
-                        " │ ",
+                        sep_ch,
                         Style::default().fg(Color::Rgb(42, 46, 56)),
                     ))
                 })
@@ -112,6 +129,8 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         ym_view::draw_ym_auth_dialog(frame, app, area);
     } else if app.sc.auth_dialog.is_some() {
         sc_view::draw_sc_auth_dialog(frame, app, area);
+    } else if app.vk.auth_dialog.is_some() {
+        vk_view::draw_vk_auth_dialog(frame, app, area);
     } else if app.show_folder_picker {
         draw_folder_picker(frame, app, area);
     } else if let Some(dialog) = &app.lyrics_attachment {
@@ -131,20 +150,37 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
 fn draw_source_header(frame: &mut Frame, app: &mut App, area: Rect) {
     let dim = Style::new().fg(Color::Rgb(150, 161, 181));
     let tabs = [
-        (SourceTab::Local, "1 локальные", 0),
-        (SourceTab::YouTube, "2 youtube", 14),
-        (SourceTab::Radio, "3 радио", 26),
-        (SourceTab::Yandex, "4 яндекс", 36),
-        (SourceTab::SoundCloud, "5 soundcloud", 47),
+        (SourceTab::Local, "1 локальные"),
+        (SourceTab::YouTube, "2 youtube"),
+        (SourceTab::Radio, "3 радио"),
+        (SourceTab::Yandex, "4 яндекс"),
+        (SourceTab::SoundCloud, "5 soundcloud"),
+        (SourceTab::Spotify, "6 spotify"),
+        (SourceTab::Vk, "7 vk"),
     ];
-    for (tab, label, offset) in tabs {
-        let rect = Rect::new(
-            area.x.saturating_add(offset),
-            area.y,
-            icons::cells(label),
-            1,
-        )
-        .intersection(area);
+    let labels_width: u16 = tabs.iter().map(|(_, label)| icons::cells(label)).sum();
+    let gaps = (tabs.len() - 1) as u16;
+    let short = ["1 Лок", "2 YT", "3 FM", "4 ЯМ", "5 SC", "6 SP", "7 VK"];
+    let short_width: u16 = short.iter().map(|label| icons::cells(label)).sum();
+    let compact = area.width < labels_width + gaps + 3;
+    let use_short = area.width >= short_width + gaps + 3;
+    let gap = if area.width >= labels_width + 3 * gaps + 4 {
+        3
+    } else if area.width >= 12 {
+        1
+    } else {
+        0
+    };
+    let mut x = area.x;
+    for ((tab, label), short) in tabs.into_iter().zip(short) {
+        let label = if compact && use_short {
+            short
+        } else if compact {
+            label.split(' ').next().unwrap_or(label)
+        } else {
+            label
+        };
+        let rect = Rect::new(x, area.y, icons::cells(label), 1).intersection(area);
         let style = if app.active_tab == tab {
             Style::new()
                 .fg(Color::White)
@@ -154,6 +190,7 @@ fn draw_source_header(frame: &mut Frame, app: &mut App, area: Rect) {
         };
         frame.render_widget(Paragraph::new(label).style(style), rect);
         app.hitboxes.add(rect, HitAction::Tab(tab));
+        x = rect.right().saturating_add(gap);
     }
 
     let count = match app.active_tab {
@@ -171,23 +208,36 @@ fn draw_source_header(frame: &mut Frame, app: &mut App, area: Rect) {
         SourceTab::Yandex => app.ym.visible_len().to_string(),
         SourceTab::SoundCloud if app.sc.is_busy() => "Загрузка…".into(),
         SourceTab::SoundCloud => app.sc.visible_len().to_string(),
+        SourceTab::Spotify if app.spotify.busy => "Загрузка…".into(),
+        SourceTab::Spotify => app.spotify.visible_len().to_string(),
+        SourceTab::Vk if app.vk.is_busy() => "Загрузка…".into(),
+        SourceTab::Vk => app.vk.visible_len().to_string(),
     };
-    let width = icons::cells(&count);
-    if area.width >= 35_u16.saturating_add(width) {
-        let rect = Rect::new(area.right() - width, area.y, width, area.height);
-        frame.render_widget(Paragraph::new(count).style(dim), rect);
-    }
-    let label = if app.playlists.job.is_some() {
+    let label = if app.playlists.batch.is_some() {
+        "F7 загрузка…"
+    } else if app.playlists.job.is_some() {
         "F7 импорт…"
     } else {
         "F7 плейлисты"
     };
+    let remaining = area.right().saturating_sub(x);
+    let label = if icons::cells(label) <= remaining {
+        label
+    } else {
+        "F7"
+    };
     let label_width = icons::cells(label);
-    if area.width >= 37 + label_width + width {
-        let rect = Rect::new(area.x + 35, area.y, label_width, 1);
+    if label_width <= remaining {
+        let rect = Rect::new(x, area.y, label_width, 1);
         frame.render_widget(Paragraph::new(label).style(dim), rect);
         app.hitboxes
             .add(rect, HitAction::Playlists(playlists::Action::Toggle));
+        x = rect.right().saturating_add(1);
+    }
+    let width = icons::cells(&count);
+    if width <= area.right().saturating_sub(x) {
+        let rect = Rect::new(area.right() - width, area.y, width, area.height);
+        frame.render_widget(Paragraph::new(count).style(dim), rect);
     }
 }
 
@@ -283,7 +333,9 @@ fn draw_help_overlay(frame: &mut Frame, area: Rect, tab: SourceTab) {
         Line::from("  - / +  ([ / ])    громкость −5% / +5%"),
         Line::from("  ↑ / ↓  (j / k)    навигация по списку (и колесо мыши)"),
         Line::from("  / или .           поиск (esc — выход)"),
-        Line::from("  F7                плейлисты и импорт из файла или Spotify"),
+        Line::from("  F7                плейлисты и импорт · D скачать в F7"),
+        Line::from("  F9 / Shift+F9     потоковый трек в плейлист / очередь"),
+        Line::from("  Shift+D           обновить теги скачанного трека YouTube"),
         Line::from("  t                 добавить текст к локальному треку"),
         Line::from("  s / shift+s       сменить сортировку / направление"),
         Line::from("  z / r             перемешивание / повтор"),

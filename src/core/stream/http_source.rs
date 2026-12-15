@@ -177,6 +177,8 @@ impl RangeMediaSource {
         delays: &[Duration],
     ) -> io::Result<Self> {
         let agent = ureq::Agent::config_builder()
+            .proxy(None)
+            .middleware(crate::core::proxy::route)
             .timeout_connect(Some(Duration::from_secs(10)))
             .timeout_recv_response(Some(Duration::from_secs(15)))
             .timeout_per_read(Some(Duration::from_secs(10)))
@@ -545,6 +547,38 @@ pub(crate) mod tests {
         let mut body = Vec::new();
         source.read_to_end(&mut body).unwrap();
         assert_eq!(body, b"actual first page");
+        assert_eq!(server.requests().len(), 3);
+    }
+
+    #[test]
+    fn fresh_youtube_url_opens_after_two_activation_403s() {
+        let hits = std::sync::atomic::AtomicUsize::new(0);
+        let audio = b"freshly activated";
+        let server = Server::start(move |request| {
+            assert!(request.contains("expire="));
+            if hits.fetch_add(1, Ordering::Relaxed) < 2 {
+                response("403 Forbidden", "", &[])
+            } else {
+                ranged_response(audio, request)
+            }
+        });
+        let expire = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            + 300;
+        let mut source = RangeMediaSource::open(
+            format!("{}?expire={expire}", server.url),
+            Vec::new(),
+            Some(&HttpOpenOptions {
+                cancel: Arc::new(AtomicBool::new(false)),
+                retry_initial_403: true,
+            }),
+        )
+        .unwrap();
+        let mut bytes = Vec::new();
+        source.read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes, audio);
         assert_eq!(server.requests().len(), 3);
     }
 

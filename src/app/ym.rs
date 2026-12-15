@@ -31,11 +31,18 @@ pub struct YmState {
 
     pub wave_tracks: Vec<YmTrackItem>,
     pub wave_batch_id: Option<String>,
+    wave_batches: std::collections::HashMap<u64, String>,
+    wave_waiting: Option<(QueueEntryId, u64)>,
+    wave_started: Option<QueueEntryId>,
+    empty_wave_refills: u8,
     pub wave_busy: bool,
     pub wave_req: Option<RequestId>,
     pub playing_wave: bool,
 
     pub likes_tracks: Vec<YmTrackItem>,
+    all_likes: Vec<YmTrackItem>,
+    pub show_all_likes: bool,
+    like_req: Option<RequestId>,
     pub likes_loaded: bool,
     pub likes_busy: bool,
     pub likes_req: Option<RequestId>,
@@ -52,7 +59,8 @@ pub struct YmState {
     pub selected: usize,
     pub scroll: usize,
     pub error: Option<String>,
-    pub(super) pending_resolve: Option<(RequestId, QueueEntryId, u64, OpenIntent)>,
+    pub(super) pending_resolve:
+        Option<(RequestId, QueueEntryId, u64, OpenIntent, std::time::Instant)>,
     pub(super) session_loaded: bool,
 }
 
@@ -132,7 +140,10 @@ impl App {
     pub fn ym_refresh(&mut self) {
         self.ym.error = None;
         match self.ym.section {
-            YmSection::Wave => self.request_ym_wave(false),
+            YmSection::Wave => {
+                self.ym.empty_wave_refills = 0;
+                self.request_ym_wave(self.ym.playing_wave);
+            }
             YmSection::Likes => {
                 self.ym.likes_loaded = false;
                 self.request_ym_likes();
@@ -220,22 +231,137 @@ impl App {
         let request_id = self.alloc_req();
         self.ym.wave_busy = true;
         self.ym.wave_req = Some(request_id);
-        let batch_id = if append {
-            self.ym.wave_batch_id.clone()
+        let queue = if append {
+            self.ym
+                .wave_tracks
+                .iter()
+                .rev()
+                .take(200)
+                .map(YmTrackItem::api_id)
+                .collect()
         } else {
-            None
-        };
-        let queue_last_track_id = if append {
-            self.ym.wave_tracks.last().map(YmTrackItem::api_id)
-        } else {
-            None
+            Vec::new()
         };
         let _ = self.ym_req_tx.send(YmRequest::LoadWave {
             request_id,
-            batch_id,
-            queue_last_track_id,
+            queue,
             append,
         });
+    }
+
+    fn filter_ym_likes(&mut self) {
+        self.ym.likes_tracks = self
+            .ym
+            .all_likes
+            .iter()
+            .filter(|item| self.ym.show_all_likes || item.is_music())
+            .cloned()
+            .collect();
+        self.ym.clamp_selection();
+    }
+
+    pub fn toggle_ym_likes_filter(&mut self) {
+        self.ym.show_all_likes = !self.ym.show_all_likes;
+        self.filter_ym_likes();
+        self.hitboxes.invalidate();
+    }
+
+    pub fn ym_like_selected(&mut self, unlike: bool) {
+        if self.ym.account.is_none() {
+            self.set_status("Для лайков войди в Яндекс Музыку (L)");
+            return;
+        }
+        let Some(item) = self
+            .ym
+            .current_tracks()
+            .and_then(|tracks| tracks.get(self.ym.selected))
+            .cloned()
+        else {
+            return;
+        };
+        if item.kind.as_deref() == Some("album") {
+            self.set_status("Выбери трек, чтобы поставить или снять лайк");
+            return;
+        }
+        if self.ym.like_req.is_some() {
+            return;
+        }
+        let liked = !unlike && !self.ym.all_likes.iter().any(|entry| entry.id == item.id);
+        let request_id = self.alloc_req();
+        if self
+            .ym_req_tx
+            .send(YmRequest::SetLiked {
+                request_id,
+                item,
+                liked,
+            })
+            .is_ok()
+        {
+            self.ym.like_req = Some(request_id);
+        }
+    }
+
+    pub(super) fn ym_wave_feedback(&mut self, event: &str) {
+        if !self.ym.playing_wave {
+            return;
+        }
+        let Some(entry) = self.queue.current() else {
+            return;
+        };
+        let QueueSource::Yandex(item) = &entry.source else {
+            return;
+        };
+        match event {
+            "trackStarted" => {
+                if self.ym.wave_started == Some(entry.id) {
+                    return;
+                }
+                self.ym.wave_started = Some(entry.id);
+            }
+            _ if self.ym.wave_started != Some(entry.id) => return,
+            _ => self.ym.wave_started = None,
+        }
+        let secs = if event == "trackStarted" {
+            None
+        } else {
+            Some(if self.snapshot.track_id == Some(entry.track_id) {
+                self.snapshot.position_ms as f64 / 1000.0
+            } else {
+                0.0
+            })
+        };
+        self.ym_send_feedback(event, item, secs);
+    }
+
+    fn ym_send_feedback(&self, event: &str, item: &YmTrackItem, secs: Option<f64>) {
+        let Some(batch_id) = self.ym.wave_batches.get(&item.id) else {
+            return;
+        };
+        let _ = self.ym_req_tx.send(YmRequest::WaveFeedback {
+            batch_id: Some(batch_id.clone()),
+            event_type: event.into(),
+            track_id: Some(item.api_id()),
+            total_played_seconds: secs,
+        });
+    }
+
+    pub(super) fn ym_leave_wave(&mut self) {
+        self.ym.playing_wave = false;
+        self.ym.wave_waiting = None;
+        self.ym.wave_started = None;
+    }
+
+    pub(super) fn ym_wait_for_wave(&mut self) -> bool {
+        if !self.ym.playing_wave || self.ym.empty_wave_refills >= 2 {
+            return false;
+        }
+        let Some(entry) = self.queue.current() else {
+            return false;
+        };
+        self.ym.wave_waiting = Some((entry.id, self.queue.revision));
+        self.request_ym_wave(true);
+        self.set_status("Моя волна · подбираю следующие треки…");
+        true
     }
 
     fn request_ym_likes(&mut self) {
@@ -287,10 +413,19 @@ impl App {
         if tracks.is_empty() {
             return;
         }
-        let start = self.ym.selected.min(tracks.len() - 1);
+        let selected = self.ym.selected.min(tracks.len() - 1);
+        let playable = |item: &YmTrackItem| item.kind.as_deref() != Some("album");
+        if !playable(&tracks[selected]) {
+            self.set_status("Выбери трек для воспроизведения");
+            return;
+        }
+        let start = tracks[..selected]
+            .iter()
+            .filter(|item| playable(item))
+            .count();
         let is_wave = self.ym.section == YmSection::Wave;
-        self.ym.playing_wave = is_wave;
         if is_wave {
+            self.ym_wave_feedback("skip");
             let _ = self.ym_req_tx.send(YmRequest::WaveFeedback {
                 batch_id: self.ym.wave_batch_id.clone(),
                 event_type: "radioStarted".into(),
@@ -300,6 +435,7 @@ impl App {
         }
         let entries: Vec<_> = tracks
             .into_iter()
+            .filter(playable)
             .map(|item| (item.track_id(), QueueSource::Yandex(item)))
             .collect();
         self.start_queue(entries, start, true, None, is_wave);
@@ -312,15 +448,45 @@ impl App {
         intent: OpenIntent,
     ) {
         let request_id = self.alloc_req();
-        self.ym.pending_resolve = Some((request_id, entry_id, self.queue.revision, intent));
+        self.ym.pending_resolve = Some((
+            request_id,
+            entry_id,
+            self.queue.revision,
+            intent,
+            std::time::Instant::now(),
+        ));
         self.set_status(format!("Яндекс Музыка: загрузка «{}»…", item.title));
         let _ = self.ym_req_tx.send(YmRequest::ResolveTrack {
             request_id,
             item: item.clone(),
         });
-        if self.ym.playing_wave && self.queue.remaining() <= 2 && !self.ym.wave_busy {
+        if self.ym.playing_wave
+            && self.queue.remaining() <= 2
+            && !self.ym.wave_busy
+            && self.ym.empty_wave_refills < 2
+        {
             self.request_ym_wave(true);
         }
+    }
+
+    fn reset_ym_account_lists(&mut self) {
+        self.ym_leave_wave();
+        self.ym.wave_tracks.clear();
+        self.ym.wave_batches.clear();
+        self.ym.wave_batch_id = None;
+        self.ym.wave_req = None;
+        self.ym.wave_busy = false;
+        self.ym.likes_req = None;
+        self.ym.likes_busy = false;
+        self.ym.likes_tracks.clear();
+        self.ym.all_likes.clear();
+        self.ym.like_req = None;
+        self.ym.playlists_req = None;
+        self.ym.playlists_busy = false;
+        self.ym.playlist_tracks_req = None;
+        self.ym.playlist_tracks_busy = false;
+        self.ym.open_playlist = None;
+        self.ym.pending_resolve = None;
     }
 
     pub fn open_ym_auth_dialog(&mut self) {
@@ -438,6 +604,7 @@ impl App {
                     } else {
                         " (без Плюса — могут быть превью)"
                     };
+                    self.reset_ym_account_lists();
                     self.ym.account = Some(account);
                     self.ym.auth_dialog = None;
                     self.ym.error = None;
@@ -450,6 +617,7 @@ impl App {
                     }
                 }
                 YmResponse::SignedOut => {
+                    self.reset_ym_account_lists();
                     self.ym.account = None;
                     self.ym.wave_tracks.clear();
                     self.ym.wave_batch_id = None;
@@ -501,28 +669,101 @@ impl App {
                     match result {
                         Ok((tracks, next_batch)) => {
                             self.ym.error = None;
-                            self.ym.wave_batch_id = next_batch;
+                            self.ym.wave_batch_id = next_batch.clone();
+                            let mut seen: std::collections::HashSet<_> = if append {
+                                self.ym.wave_tracks.iter().map(|item| item.id).collect()
+                            } else {
+                                self.ym.wave_batches.clear();
+                                Default::default()
+                            };
+                            let tracks: Vec<_> = tracks
+                                .into_iter()
+                                .filter(|item| seen.insert(item.id))
+                                .collect();
+                            if let Some(batch) = next_batch {
+                                self.ym
+                                    .wave_batches
+                                    .extend(tracks.iter().map(|item| (item.id, batch.clone())));
+                            }
                             if append {
-                                let queue_entries: Vec<_> = tracks
-                                    .iter()
-                                    .map(|item| {
-                                        (item.track_id(), QueueSource::Yandex(item.clone()))
-                                    })
-                                    .collect();
+                                let had_results = !tracks.is_empty();
+                                self.ym.empty_wave_refills = if had_results {
+                                    0
+                                } else {
+                                    self.ym.empty_wave_refills + 1
+                                };
+                                if self.ym.playing_wave && had_results {
+                                    self.queue.append(
+                                        tracks
+                                            .iter()
+                                            .map(|item| {
+                                                (item.track_id(), QueueSource::Yandex(item.clone()))
+                                            })
+                                            .collect(),
+                                    );
+                                }
                                 self.ym.wave_tracks.extend(tracks);
-                                if self.ym.playing_wave && !queue_entries.is_empty() {
-                                    self.queue.append(queue_entries);
+                                if self.ym.wave_waiting
+                                    == self
+                                        .queue
+                                        .current()
+                                        .map(|entry| (entry.id, self.queue.revision))
+                                    && self.ym.wave_waiting.is_some()
+                                {
+                                    self.ym.wave_waiting = None;
+                                    if had_results {
+                                        self.next_track();
+                                    } else if !self.ym_wait_for_wave() {
+                                        self.set_status(
+                                            "Моя волна · новых треков нет. Нажми F5 для обновления",
+                                        );
+                                    }
                                 }
                             } else {
+                                self.ym.empty_wave_refills = 0;
                                 self.ym.wave_tracks = tracks;
                                 self.ym.selected = 0;
                                 self.ym.scroll = 0;
                             }
                         }
                         Err(err) => {
+                            self.ym.wave_waiting = None;
                             self.ym.error = Some(err.clone());
                             self.set_status(err);
                         }
+                    }
+                }
+                YmResponse::LikeChanged {
+                    request_id,
+                    item,
+                    liked,
+                    result,
+                } => {
+                    if self.ym.like_req != Some(request_id) {
+                        continue;
+                    }
+                    self.ym.like_req = None;
+                    match result {
+                        Ok(()) => {
+                            self.ym.all_likes.retain(|entry| entry.id != item.id);
+                            if liked {
+                                self.ym.all_likes.insert(0, item.clone());
+                            }
+                            self.filter_ym_likes();
+                            if self.ym.playing_wave {
+                                self.ym_send_feedback(
+                                    if liked { "like" } else { "unlike" },
+                                    &item,
+                                    None,
+                                );
+                            }
+                            self.set_status(if liked {
+                                "Лайк поставлен"
+                            } else {
+                                "Лайк снят"
+                            });
+                        }
+                        Err(message) => self.set_status(message),
                     }
                 }
                 YmResponse::LikesResults { request_id, result } => {
@@ -534,8 +775,8 @@ impl App {
                         Ok(tracks) => {
                             self.ym.error = None;
                             self.ym.likes_loaded = true;
-                            self.ym.likes_tracks = tracks;
-                            self.ym.clamp_selection();
+                            self.ym.all_likes = tracks;
+                            self.filter_ym_likes();
                         }
                         Err(err) => {
                             self.ym.error = Some(err.clone());
@@ -589,7 +830,8 @@ impl App {
                     item,
                     result,
                 } => {
-                    let Some((pending_req, entry_id, revision, intent)) = self.ym.pending_resolve
+                    let Some((pending_req, entry_id, revision, intent, started)) =
+                        self.ym.pending_resolve
                     else {
                         continue;
                     };
@@ -606,20 +848,13 @@ impl App {
                     if entry.id != entry_id {
                         continue;
                     }
+                    self.resolve_ms = Some(started.elapsed().as_millis());
                     match result {
                         Ok(stream) => {
                             if stream.is_preview {
                                 self.set_status(
                                     "Яндекс Музыка: играет 30-сек превью (нужен вход с Яндекс Плюс)",
                                 );
-                            }
-                            if self.ym.playing_wave {
-                                let _ = self.ym_req_tx.send(YmRequest::WaveFeedback {
-                                    batch_id: self.ym.wave_batch_id.clone(),
-                                    event_type: "trackStarted".into(),
-                                    track_id: Some(item.api_id()),
-                                    total_played_seconds: None,
-                                });
                             }
                             let meta = item.to_meta(
                                 stream.url,

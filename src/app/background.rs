@@ -24,12 +24,15 @@ impl App {
             SourceTab::YouTube => matches!(self.ytm.selected(), Some(YtmItem::Track { .. })),
             SourceTab::Yandex => self.ym.visible_len() > 0,
             SourceTab::SoundCloud => self.sc.visible_len() > 0,
+            SourceTab::Spotify => self.spotify.selected_track().is_some(),
+            SourceTab::Vk => self.vk.selected_track().is_some(),
         };
         Snapshot {
             track_id: entry.map(|entry| entry.id.media_track_id()),
             title: metadata.map_or_else(String::new, |meta| meta.title.clone()),
             artist: metadata.map_or_else(String::new, |meta| meta.artist.clone()),
             album: metadata.map_or_else(String::new, |meta| meta.album.clone()),
+            art_file: entry.and_then(|_| self.loaded_art_file.clone()),
             duration_ms: entry.and(self.snapshot.duration_ms),
             position_ms: entry.map_or(0, |_| self.snapshot.position_ms),
             status: match self.snapshot.state {

@@ -3,19 +3,75 @@ use ratatui::style::{Color, Modifier};
 use std::io::{self, IsTerminal};
 
 pub fn auto_compatibility() -> bool {
+    compatibility_reason().is_some()
+}
+
+pub fn compatibility_reason() -> Option<&'static str> {
+    if std::env::var_os("NO_COLOR").is_some() {
+        return Some("задана переменная NO_COLOR");
+    }
     let term = std::env::var("TERM").unwrap_or_default();
-    let modern_windows = ["WT_SESSION", "TERM_PROGRAM", "ConEmuANSI", "MSYSTEM"]
-        .iter()
-        .any(|name| std::env::var_os(name).is_some());
-    std::env::var_os("NO_COLOR").is_some()
-        || matches!(
-            term.as_str(),
-            "linux" | "dumb" | "vt100" | "vt220" | "cons25"
-        )
-        || (cfg!(windows)
-            && io::stdout().is_terminal()
-            && !modern_windows
-            && !term.starts_with("xterm"))
+    if matches!(
+        term.as_str(),
+        "linux" | "dumb" | "vt100" | "vt220" | "cons25"
+    ) {
+        return Some("базовый терминал (TERM)");
+    }
+    let modern_windows = [
+        "WT_SESSION",
+        "TERM_PROGRAM",
+        "ConEmuANSI",
+        "MSYSTEM",
+        "ALACRITTY_WINDOW_ID",
+        "ALACRITTY_SOCKET",
+        "ALACRITTY_LOG",
+        "WEZTERM_EXECUTABLE",
+        "KITTY_WINDOW_ID",
+        "COLORTERM",
+    ]
+    .iter()
+    .any(|name| std::env::var_os(name).is_some());
+    if cfg!(windows) && io::stdout().is_terminal() && !modern_windows && !term.starts_with("xterm")
+    {
+        return Some("старый Windows conhost/cmd (запусти через Windows Terminal)");
+    }
+    None
+}
+
+pub fn detected_terminal() -> String {
+    if std::env::var_os("WT_SESSION").is_some() {
+        return "Windows Terminal".into();
+    }
+    if std::env::var_os("KITTY_WINDOW_ID").is_some() {
+        return "Kitty".into();
+    }
+    if std::env::var_os("WEZTERM_EXECUTABLE").is_some() {
+        return "WezTerm".into();
+    }
+    if std::env::var_os("ALACRITTY_WINDOW_ID").is_some()
+        || std::env::var_os("ALACRITTY_SOCKET").is_some()
+        || std::env::var_os("ALACRITTY_LOG").is_some()
+    {
+        return "Alacritty".into();
+    }
+    if std::env::var_os("KONSOLE_VERSION").is_some() {
+        return "Konsole".into();
+    }
+    if let Ok(prog) = std::env::var("TERM_PROGRAM")
+        && !prog.trim().is_empty()
+    {
+        return prog;
+    }
+    if let Ok(term) = std::env::var("TERM")
+        && !term.trim().is_empty()
+    {
+        return term;
+    }
+    if cfg!(windows) {
+        "Windows Console (conhost)".into()
+    } else {
+        "Неизвестный терминал".into()
+    }
 }
 
 pub fn apply_compatibility(buffer: &mut Buffer) {

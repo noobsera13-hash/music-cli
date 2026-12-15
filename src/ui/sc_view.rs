@@ -43,7 +43,13 @@ pub fn draw_sc_list(frame: &mut Frame, app: &mut App, mut area: Rect) {
         area.y = area.y.saturating_add(1);
         area.height = area.height.saturating_sub(1);
 
-        let line = if let Some((_, title, _)) = &app.sc.open_playlist {
+        let line = if app.sc.section == ScSection::Discover {
+            Line::from(if app.sc.discover_next.is_some() {
+                "F6: ещё · F5: обновить · F9: в плейлист"
+            } else {
+                "F5: обновить ленту · F9: в плейлист"
+            })
+        } else if let Some((_, title, _)) = &app.sc.open_playlist {
             if app.sc.section == ScSection::Playlists {
                 Line::from(vec![
                     Span::styled("← Esc ", Style::default().fg(Color::Cyan)),

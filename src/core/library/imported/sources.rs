@@ -50,10 +50,22 @@ pub(super) fn read(input: &str) -> Result<Source, String> {
     let source = if input.starts_with("spotify:")
         || input.contains("://")
         || input.starts_with("open.spotify.com/")
+        || input.starts_with("deezer.com/")
+        || input.starts_with("www.deezer.com/")
+        || input.starts_with("music.apple.com/")
     {
-        let link = SpotifyLink::parse(input)
-            .ok_or("Нужна ссылка Spotify на плейлист, альбом или трек, либо путь к файлу")?;
-        fetch_spotify(&link)?
+        if let Some(link) = SpotifyLink::parse(input) {
+            fetch_spotify(&link)?
+        } else if let Some(link) = DeezerLink::parse(input) {
+            fetch_deezer(&link)?
+        } else if let Some(link) = AppleMusicLink::parse(input) {
+            fetch_apple_music(&link)?
+        } else {
+            return Err(
+                "Нужна ссылка Spotify, Deezer или Apple Music (плейлист/альбом/трек) либо путь к файлу"
+                    .into(),
+            );
+        }
     } else {
         read_file(&crate::config::expand_user_path(input))?
     };
@@ -362,6 +374,8 @@ impl SpotifyLink {
 
 fn fetch_spotify(link: &SpotifyLink) -> Result<Source, String> {
     let agent = ureq::Agent::config_builder()
+        .proxy(None)
+        .middleware(crate::core::proxy::route)
         .timeout_global(Some(Duration::from_secs(8)))
         .max_redirects(0)
         .user_agent("Mozilla/5.0")
@@ -499,6 +513,349 @@ fn spotify_track(value: &Value, album: &str) -> (OriginalTrack, Option<String>) 
         },
         skip,
     )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DeezerKind {
+    Playlist,
+    Album,
+    Track,
+}
+
+struct DeezerLink {
+    kind: DeezerKind,
+    id: String,
+}
+
+impl DeezerLink {
+    fn parse(input: &str) -> Option<Self> {
+        let url = if input.starts_with("deezer.com/") || input.starts_with("www.deezer.com/") {
+            Url::parse(&format!("https://{input}"))
+        } else {
+            Url::parse(input)
+        }
+        .ok()?;
+        let host = url.host_str()?;
+        if !matches!(url.scheme(), "http" | "https")
+            || !matches!(host, "deezer.com" | "www.deezer.com")
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.port().is_some()
+        {
+            return None;
+        }
+        let segments: Vec<&str> = url
+            .path_segments()?
+            .filter(|segment| !segment.is_empty())
+            .collect();
+        let (kind_str, id_str) = match segments.as_slice() {
+            [kind, id] => (*kind, *id),
+            [locale, kind, id]
+                if locale.len() == 2 && locale.bytes().all(|b| b.is_ascii_alphabetic()) =>
+            {
+                (*kind, *id)
+            }
+            _ => return None,
+        };
+        let kind = match kind_str {
+            "playlist" => DeezerKind::Playlist,
+            "album" => DeezerKind::Album,
+            "track" => DeezerKind::Track,
+            _ => return None,
+        };
+        if id_str.is_empty() || id_str.len() > 20 || !id_str.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        Some(Self {
+            kind,
+            id: id_str.to_owned(),
+        })
+    }
+
+    fn kind_name(&self) -> &'static str {
+        match self.kind {
+            DeezerKind::Playlist => "playlist",
+            DeezerKind::Album => "album",
+            DeezerKind::Track => "track",
+        }
+    }
+}
+
+fn fetch_deezer(link: &DeezerLink) -> Result<Source, String> {
+    let agent = ureq::Agent::config_builder()
+        .proxy(None)
+        .middleware(crate::core::proxy::route)
+        .timeout_global(Some(Duration::from_secs(10)))
+        .max_redirects(2)
+        .user_agent("term-player/0.5")
+        .build()
+        .new_agent();
+    let url = format!("https://api.deezer.com/{}/{}", link.kind_name(), link.id);
+    let response = agent.get(&url).call().map_err(|error| match error {
+        ureq::Error::StatusCode(code) => format!("Deezer вернул HTTP {code}"),
+        _ => "Не удалось связаться с Deezer".into(),
+    })?;
+    let body = read_text(response.into_body().into_reader())
+        .map_err(|error| format!("Ошибка чтения Deezer · {error}"))?;
+    let mut source = parse_deezer(link, &body)?;
+    if link.kind == DeezerKind::Playlist {
+        let root: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+        let mut next = root
+            .pointer("/tracks/next")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let mut pages = 0usize;
+        while let Some(next_url) = next {
+            if pages >= 20 || source.tracks.len() >= MAX_TRACKS {
+                break;
+            }
+            let Ok(parsed_next) = Url::parse(&next_url) else {
+                break;
+            };
+            if parsed_next.scheme() != "https" || parsed_next.host_str() != Some("api.deezer.com") {
+                break;
+            }
+            let Ok(resp) = agent.get(&next_url).call() else {
+                break;
+            };
+            let Ok(page_text) = read_text(resp.into_body().into_reader()) else {
+                break;
+            };
+            let Ok(page_json) = serde_json::from_str::<Value>(&page_text) else {
+                break;
+            };
+            if let Some(items) = page_json["data"].as_array() {
+                for item in items {
+                    source.tracks.push(deezer_track(item, ""));
+                }
+            }
+            next = page_json["next"].as_str().map(str::to_owned);
+            pages += 1;
+        }
+    }
+    Ok(source)
+}
+
+fn parse_deezer(link: &DeezerLink, body: &str) -> Result<Source, String> {
+    let root: Value =
+        serde_json::from_str(body).map_err(|_| "Deezer вернул некорректный JSON".to_string())?;
+    if let Some(msg) = root.pointer("/error/message").and_then(Value::as_str) {
+        return Err(format!("Deezer: {}", sanitize_text(msg)));
+    }
+    let name = field(&root, "title")
+        .or_else(|| field(&root, "name"))
+        .unwrap_or("Deezer")
+        .to_owned();
+    let tracks = match link.kind {
+        DeezerKind::Track => vec![deezer_track(&root, "")],
+        DeezerKind::Playlist | DeezerKind::Album => {
+            let album_fallback = if link.kind == DeezerKind::Album {
+                name.as_str()
+            } else {
+                ""
+            };
+            let list = root
+                .pointer("/tracks/data")
+                .and_then(Value::as_array)
+                .ok_or_else(|| "Deezer не вернул список треков".to_string())?;
+            list.iter()
+                .map(|item| deezer_track(item, album_fallback))
+                .collect()
+        }
+    };
+    Ok(Source {
+        name,
+        tracks,
+        note: None,
+    })
+}
+
+fn deezer_track(value: &Value, album_fallback: &str) -> (OriginalTrack, Option<String>) {
+    let title = field(value, "title").or_else(|| field(value, "title_short"));
+    let artist = value
+        .pointer("/artist/name")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let album = value
+        .pointer("/album/title")
+        .and_then(Value::as_str)
+        .unwrap_or(album_fallback)
+        .to_owned();
+    let duration_ms = value["duration"]
+        .as_u64()
+        .filter(|secs| *secs > 0)
+        .map(|secs| secs.saturating_mul(1000));
+    let skip = title
+        .is_none()
+        .then(|| "Deezer не указал название трека".to_string());
+    (
+        OriginalTrack {
+            title: title.unwrap_or_default().to_owned(),
+            artist,
+            album,
+            duration_ms,
+            path: None,
+        },
+        skip,
+    )
+}
+
+struct AppleMusicLink {
+    url: String,
+    is_album: bool,
+}
+
+impl AppleMusicLink {
+    fn parse(input: &str) -> Option<Self> {
+        let url = if input.starts_with("music.apple.com/") {
+            Url::parse(&format!("https://{input}"))
+        } else {
+            Url::parse(input)
+        }
+        .ok()?;
+        if !matches!(url.scheme(), "http" | "https")
+            || url.host_str() != Some("music.apple.com")
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.port().is_some()
+        {
+            return None;
+        }
+        let segments: Vec<&str> = url
+            .path_segments()?
+            .filter(|segment| !segment.is_empty())
+            .collect();
+        let is_album = segments.iter().any(|segment| *segment == "album");
+        let is_playlist = segments.iter().any(|segment| *segment == "playlist");
+        if !is_album && !is_playlist {
+            return None;
+        }
+        Some(Self {
+            url: url.to_string(),
+            is_album,
+        })
+    }
+}
+
+fn fetch_apple_music(link: &AppleMusicLink) -> Result<Source, String> {
+    let agent = ureq::Agent::config_builder()
+        .proxy(None)
+        .middleware(crate::core::proxy::route)
+        .timeout_global(Some(Duration::from_secs(10)))
+        .max_redirects(3)
+        .user_agent("Mozilla/5.0")
+        .build()
+        .new_agent();
+    let response = agent.get(&link.url).call().map_err(|error| match error {
+        ureq::Error::StatusCode(code) => format!("Apple Music вернул HTTP {code}"),
+        _ => "Не удалось связаться с Apple Music".into(),
+    })?;
+    let html = read_text(response.into_body().into_reader())
+        .map_err(|error| format!("Ошибка чтения Apple Music · {error}"))?;
+    parse_apple_music(&html, link.is_album)
+}
+
+fn parse_apple_music(html: &str, is_album: bool) -> Result<Source, String> {
+    let mut rest = html;
+    while let Some(pos) = rest.find("application/ld+json") {
+        let after = &rest[pos..];
+        let Some((_, body)) = after.split_once('>') else {
+            break;
+        };
+        let Some((json_str, tail)) = body.split_once("</script>") else {
+            break;
+        };
+        rest = tail;
+        let Ok(root) = serde_json::from_str::<Value>(json_str.trim()) else {
+            continue;
+        };
+        let Some(tracks_val) = root["track"].as_array() else {
+            continue;
+        };
+        if tracks_val.is_empty() {
+            continue;
+        }
+        let name = field(&root, "name").unwrap_or("Apple Music").to_owned();
+        let album_fallback = if is_album { name.as_str() } else { "" };
+        let default_artist = root
+            .pointer("/byArtist/0/name")
+            .or_else(|| root.pointer("/byArtist/name"))
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let tracks = tracks_val
+            .iter()
+            .map(|item| {
+                let title = field(item, "name");
+                let artist = item
+                    .pointer("/byArtist/0/name")
+                    .or_else(|| item.pointer("/byArtist/name"))
+                    .and_then(Value::as_str)
+                    .unwrap_or(default_artist)
+                    .to_owned();
+                let album = item
+                    .pointer("/inAlbum/name")
+                    .and_then(Value::as_str)
+                    .unwrap_or(album_fallback)
+                    .to_owned();
+                let duration_ms = item["duration"]
+                    .as_str()
+                    .and_then(parse_iso8601_duration_ms);
+                let skip = title
+                    .is_none()
+                    .then(|| "Apple Music не указал название трека".to_string());
+                (
+                    OriginalTrack {
+                        title: title.unwrap_or_default().to_owned(),
+                        artist,
+                        album,
+                        duration_ms,
+                        path: None,
+                    },
+                    skip,
+                )
+            })
+            .collect();
+        return Ok(Source {
+            name,
+            tracks,
+            note: None,
+        });
+    }
+    Err("Apple Music не отдал список треков (плейлист закрыт или страница изменилась)".into())
+}
+
+fn parse_iso8601_duration_ms(raw: &str) -> Option<u64> {
+    let body = raw.strip_prefix("PT")?;
+    let mut total_secs = 0u64;
+    let mut num = 0u64;
+    let mut any = false;
+    for byte in body.bytes() {
+        match byte {
+            b'0'..=b'9' => {
+                num = num
+                    .saturating_mul(10)
+                    .saturating_add(u64::from(byte - b'0'));
+            }
+            b'H' => {
+                total_secs = total_secs.saturating_add(num.saturating_mul(3600));
+                num = 0;
+                any = true;
+            }
+            b'M' => {
+                total_secs = total_secs.saturating_add(num.saturating_mul(60));
+                num = 0;
+                any = true;
+            }
+            b'S' => {
+                total_secs = total_secs.saturating_add(num);
+                num = 0;
+                any = true;
+            }
+            _ => return None,
+        }
+    }
+    any.then(|| total_secs.saturating_mul(1000))
 }
 #[cfg(test)]
 mod tests {
@@ -646,6 +1003,70 @@ mod tests {
                 .is_none()
         );
         assert!(SpotifyLink::parse("spotify:playlist:../../secret").is_none());
+    }
+
+    #[test]
+    fn deezer_links_and_json_parse_playlist_album_and_track() {
+        let playlist =
+            DeezerLink::parse("https://www.deezer.com/ru/playlist/908622995?utm_source=test")
+                .unwrap();
+        assert_eq!(playlist.kind_name(), "playlist");
+        assert_eq!(playlist.id, "908622995");
+        assert!(DeezerLink::parse("https://deezer.com.evil.test/playlist/123").is_none());
+        assert!(DeezerLink::parse("https://deezer.com/playlist/not-numeric").is_none());
+
+        let json = r#"{
+            "title": "Chill Hits",
+            "tracks": {
+                "data": [
+                    {"title": "Midnight City", "duration": 243, "artist": {"name": "M83"}, "album": {"title": "Hurry Up"}},
+                    {"title": "Resonance", "duration": 212, "artist": {"name": "HOME"}}
+                ]
+            }
+        }"#;
+        let source = parse_deezer(&playlist, json).unwrap().validate().unwrap();
+        assert_eq!(source.name, "Chill Hits");
+        assert_eq!(source.tracks.len(), 2);
+        assert_eq!(source.tracks[0].0.artist, "M83");
+        assert_eq!(source.tracks[0].0.album, "Hurry Up");
+        assert_eq!(source.tracks[0].0.duration_ms, Some(243_000));
+        assert_eq!(source.tracks[1].0.title, "Resonance");
+
+        let track = DeezerLink::parse("deezer.com/track/3135556").unwrap();
+        let track_json =
+            r#"{"title":"Harder, Better","duration":224,"artist":{"name":"Daft Punk"}}"#;
+        let source = parse_deezer(&track, track_json)
+            .unwrap()
+            .validate()
+            .unwrap();
+        assert_eq!(source.tracks.len(), 1);
+        assert_eq!(source.tracks[0].0.artist, "Daft Punk");
+    }
+
+    #[test]
+    fn apple_music_links_and_json_ld_parse_playlist_and_album() {
+        let link =
+            AppleMusicLink::parse("https://music.apple.com/us/playlist/synthwave/pl.u-1234567890")
+                .unwrap();
+        assert!(!link.is_album);
+        assert!(AppleMusicLink::parse("https://evil.music.apple.com/us/playlist/x").is_none());
+
+        let html = r#"<html><head><script type="application/ld+json">{
+            "@type": "MusicPlaylist",
+            "name": "Night Drive",
+            "track": [
+                {"name": "Turbo Killer", "duration": "PT3M28S", "byArtist": [{"name": "Carpenter Brut"}], "inAlbum": {"name": "Trilogy"}},
+                {"name": "Tech Noir", "duration": "PT4M57S", "byArtist": {"name": "GUNSHIP"}}
+            ]
+        }</script></head></html>"#;
+        let source = parse_apple_music(html, false).unwrap().validate().unwrap();
+        assert_eq!(source.name, "Night Drive");
+        assert_eq!(source.tracks.len(), 2);
+        assert_eq!(source.tracks[0].0.artist, "Carpenter Brut");
+        assert_eq!(source.tracks[0].0.album, "Trilogy");
+        assert_eq!(source.tracks[0].0.duration_ms, Some(208_000));
+        assert_eq!(source.tracks[1].0.artist, "GUNSHIP");
+        assert_eq!(source.tracks[1].0.duration_ms, Some(297_000));
     }
 
     #[test]

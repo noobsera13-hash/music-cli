@@ -13,7 +13,39 @@ pub enum Screen {
     Browse,
     Input,
     Progress,
+    DownloadFolder(usize),
+    SaveRemote,
     Details(usize),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EntryFilter {
+    #[default]
+    All,
+    Local,
+    YouTube,
+    Missed,
+}
+
+impl EntryFilter {
+    pub fn next(self) -> Self {
+        match self {
+            Self::All => Self::Local,
+            Self::Local => Self::YouTube,
+            Self::YouTube => Self::Missed,
+            Self::Missed => Self::All,
+        }
+    }
+
+    fn matches(self, resolution: &Resolution) -> bool {
+        matches!(
+            (self, resolution),
+            (Self::All, _)
+                | (Self::Local, Resolution::Local(_))
+                | (Self::YouTube, Resolution::YouTube(_))
+                | (Self::Missed, Resolution::Missed(_))
+        )
+    }
 }
 
 #[derive(Default)]
@@ -24,9 +56,14 @@ pub struct PlaylistState {
     pub input: TextField,
     pub job: Option<ImportJob>,
     pub cancelling: bool,
+    pub batch: Option<crate::core::stream::batch::Batch>,
     pub selection: usize,
+    pub filter: EntryFilter,
+    pub visible_entries: Vec<usize>,
+    /// Position in `visible_entries`, which maps each displayed row to the stored playlist.
     pub entry: usize,
     pub message: Option<String>,
+    pending_remote: Option<imported::ImportedEntry>,
 }
 
 impl PlaylistState {
@@ -52,14 +89,42 @@ impl PlaylistState {
     pub fn move_selection(&mut self, delta: isize) {
         let (selected, len) = match self.screen {
             Some(Screen::Browse) => (&mut self.selection, self.store.playlists.len()),
-            Some(Screen::Details(index)) => {
-                (&mut self.entry, self.store.playlists[index].entries.len())
+            Some(Screen::Details(_)) => {
+                self.message = None;
+                (&mut self.entry, self.visible_entries.len())
             }
             _ => return,
         };
         *selected = selected
             .saturating_add_signed(delta)
             .min(len.saturating_sub(1));
+    }
+
+    pub fn set_filter(&mut self, filter: EntryFilter) {
+        let Some(Screen::Details(index)) = self.screen else {
+            return;
+        };
+        self.filter = filter;
+        self.entry = 0;
+        self.message = None;
+        self.visible_entries.clear();
+        self.visible_entries.extend(
+            self.store.playlists[index]
+                .entries
+                .iter()
+                .enumerate()
+                .filter(|(_, entry)| filter.matches(&entry.resolution))
+                .map(|(index, _)| index),
+        );
+    }
+
+    pub fn selected_entry(&self) -> Option<usize> {
+        self.visible_entries.get(self.entry).copied()
+    }
+
+    fn open_details(&mut self) {
+        self.screen = Some(Screen::Details(self.selection));
+        self.set_filter(EntryFilter::All);
     }
 }
 
@@ -113,6 +178,14 @@ impl App {
     pub fn cancel_or_back_playlists(&mut self) {
         let state = &mut self.playlists;
         match state.screen {
+            Some(Screen::SaveRemote) => {
+                state.pending_remote = None;
+                state.screen = None;
+            }
+            Some(Screen::DownloadFolder(index)) => {
+                state.screen = Some(Screen::Details(index));
+                state.message = None;
+            }
             Some(Screen::Input | Screen::Details(_)) => {
                 state.screen = Some(Screen::Browse);
                 state.message = None;
@@ -135,9 +208,7 @@ impl App {
             .get(self.playlists.selection)
             .is_some()
         {
-            self.playlists.screen = Some(Screen::Details(self.playlists.selection));
-            self.playlists.entry = 0;
-            self.playlists.message = None;
+            self.playlists.open_details();
         }
     }
 
@@ -155,10 +226,13 @@ impl App {
         match outcome {
             Outcome::Saved(store) => {
                 state.selection = store.playlists.len().saturating_sub(1);
-                state.store = store;
-                state.entry = 0;
+                state.store = state
+                    .path
+                    .as_deref()
+                    .and_then(|path| Store::load(path).ok())
+                    .unwrap_or(store);
                 if state.screen.is_some() {
-                    state.screen = Some(Screen::Details(state.selection));
+                    state.open_details();
                 }
                 self.set_status("Плейлист сохранён · F7 открыть");
             }
@@ -171,6 +245,246 @@ impl App {
                 state.message = Some(message.clone());
                 self.set_status(message);
             }
+        }
+    }
+
+    fn selected_remote(&self) -> Option<imported::ImportedEntry> {
+        use crate::core::types::SourceTab;
+        let (original, resolution) = match self.active_tab {
+            SourceTab::YouTube => {
+                let crate::core::ytm::model::YtmItem::Track { item, .. } = self.ytm.selected()?
+                else {
+                    return None;
+                };
+                let item = item.clone();
+                (
+                    imported::OriginalTrack {
+                        title: item.title.clone(),
+                        artist: item.artist.clone(),
+                        duration_ms: item.duration_ms,
+                        ..Default::default()
+                    },
+                    Resolution::YouTube(item),
+                )
+            }
+            SourceTab::Yandex => {
+                let item = self.ym.current_tracks()?.get(self.ym.selected)?.clone();
+                if item.kind.as_deref() == Some("album") {
+                    return None;
+                }
+                (
+                    imported::OriginalTrack {
+                        title: item.title.clone(),
+                        artist: item.artist.clone(),
+                        album: item.album.clone(),
+                        duration_ms: item.duration_ms,
+                        path: None,
+                    },
+                    Resolution::Yandex(item),
+                )
+            }
+            SourceTab::SoundCloud => {
+                let item = self.sc.current_tracks()?.get(self.sc.selected)?.clone();
+                (
+                    imported::OriginalTrack {
+                        title: item.title.clone(),
+                        artist: item.artist.clone(),
+                        duration_ms: item.duration_ms,
+                        ..Default::default()
+                    },
+                    Resolution::SoundCloud(item),
+                )
+            }
+            SourceTab::Spotify => {
+                let item = self.spotify.selected_track()?.clone();
+                (
+                    imported::OriginalTrack {
+                        title: item.title.clone(),
+                        artist: item.artist.clone(),
+                        album: item.album.clone(),
+                        duration_ms: (item.duration_ms > 0).then_some(item.duration_ms),
+                        ..Default::default()
+                    },
+                    Resolution::Spotify(item),
+                )
+            }
+            SourceTab::Vk => {
+                let item = self.vk.selected_track()?.clone();
+                (
+                    imported::OriginalTrack {
+                        title: item.title.clone(),
+                        artist: item.artist.clone(),
+                        duration_ms: item.duration_ms,
+                        ..Default::default()
+                    },
+                    Resolution::Vk(item),
+                )
+            }
+            _ => return None,
+        };
+        Some(imported::ImportedEntry {
+            original,
+            resolution,
+        })
+    }
+
+    pub fn add_remote_track(&mut self, to_queue: bool) {
+        let Some(entry) = self.selected_remote() else {
+            self.set_status("Выбери трек YouTube Music, Яндекс Музыки, SoundCloud, Spotify или VK");
+            return;
+        };
+        if to_queue {
+            let Some(entry) = remote_queue_entry(&entry.resolution) else {
+                return;
+            };
+            if self.queue.current().is_none() {
+                self.start_queue(vec![entry], 0, true, None, false);
+            } else {
+                self.queue.append(vec![entry]);
+                self.prime_next_track();
+            }
+            self.set_status("Трек добавлен в очередь");
+            return;
+        }
+        self.playlists.pending_remote = Some(entry);
+        self.playlists.input.clear();
+        if let Some(playlist) = self.playlists.store.playlists.get(self.playlists.selection) {
+            self.playlists.input.set(&playlist.name);
+        }
+        self.playlists.message = None;
+        self.playlists.screen = Some(Screen::SaveRemote);
+        self.hitboxes.invalidate();
+    }
+
+    pub fn save_remote_track(&mut self) {
+        let name = self.playlists.input.as_str().trim();
+        if name.is_empty() {
+            self.playlists.message = Some("Введи название плейлиста".into());
+            return;
+        }
+        let (Some(path), Some(entry)) = (&self.playlists.path, &self.playlists.pending_remote)
+        else {
+            return;
+        };
+        match Store::add_track(path, name, entry.clone()) {
+            Ok(store) => {
+                self.playlists.store = store;
+                self.playlists.pending_remote = None;
+                self.playlists.screen = None;
+                self.set_status("Трек сохранён в плейлисте");
+            }
+            Err(error) => self.playlists.message = Some(format!("Плейлист не сохранён · {error}")),
+        }
+    }
+
+    pub fn choose_playlist_download_folder(&mut self, force_picker: bool) {
+        if let Some(batch) = &self.playlists.batch {
+            batch.cancel();
+            return;
+        }
+        let Some(Screen::Details(index)) = self.playlists.screen else {
+            return;
+        };
+        if !force_picker && let Some(folder) = self.config.import_download_dir.clone() {
+            self.start_playlist_download(index, folder);
+            return;
+        }
+        self.playlists.input.clear();
+        if let Some(folder) = &self.config.import_download_dir {
+            self.playlists.input.set(&folder.to_string_lossy());
+        }
+        self.playlists.screen = Some(Screen::DownloadFolder(index));
+        self.playlists.message = None;
+    }
+
+    pub fn submit_playlist_download_folder(&mut self) {
+        let Some(Screen::DownloadFolder(index)) = self.playlists.screen else {
+            return;
+        };
+        let input = self.playlists.input.as_str().trim();
+        if input.is_empty() {
+            self.playlists.message = Some("Укажи папку для загрузок".into());
+            return;
+        }
+        let folder = crate::config::expand_user_path(input.trim_matches('"'));
+        let Ok(folder) = std::path::absolute(folder) else {
+            self.playlists.message = Some("Не удалось прочитать путь".into());
+            return;
+        };
+        self.config.import_download_dir = Some(folder.clone());
+        self.persist_config();
+        self.playlists.screen = Some(Screen::Details(index));
+        self.start_playlist_download(index, folder);
+    }
+
+    fn start_playlist_download(&mut self, index: usize, folder: PathBuf) {
+        let Some(playlist) = self.playlists.store.playlists.get(index) else {
+            return;
+        };
+        let items: Vec<_> = playlist
+            .entries
+            .iter()
+            .filter_map(|entry| match &entry.resolution {
+                Resolution::YouTube(item) => Some(item.clone()),
+                _ => None,
+            })
+            .collect();
+        if items.is_empty() {
+            self.playlists.message =
+                Some("В плейлисте нет треков YouTube Music для загрузки".into());
+            return;
+        }
+        match crate::core::stream::batch::Batch::spawn(
+            items,
+            folder,
+            self.ytm.account.session.clone(),
+        ) {
+            Ok(batch) => {
+                self.playlists.batch = Some(batch);
+                self.playlists.message = None;
+            }
+            Err(error) => {
+                self.playlists.message = Some(format!("Не удалось запустить загрузку · {error}"))
+            }
+        }
+    }
+
+    pub(super) fn poll_playlist_download(&mut self) {
+        use crate::core::stream::batch::Event;
+        let mut index_changed = false;
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(6);
+        while let Some(event) = self
+            .playlists
+            .batch
+            .as_ref()
+            .and_then(|batch| batch.events.try_recv().ok())
+        {
+            match event {
+                Event::Item(progress, path) => {
+                    if let Some(batch) = &mut self.playlists.batch {
+                        batch.progress = progress;
+                    }
+                    if let Some(path) = path {
+                        index_changed |= self.index_download(&path);
+                    }
+                }
+                Event::Done(progress, cancelled) => {
+                    self.playlists.batch = None;
+                    let message = if cancelled {
+                        format!("Загрузка отменена · {}", progress.label())
+                    } else {
+                        progress.label()
+                    };
+                    self.playlists.message = Some(message.clone());
+                    self.set_status(message);
+                }
+            }
+            if std::time::Instant::now() >= until {
+                break;
+            }
+        }
+        if index_changed {
+            self.reindex_library();
         }
     }
 
@@ -189,10 +503,7 @@ impl App {
                         .or_else(|| imported::local_metadata(path))
                         .map(|meta| (meta.id, QueueSource::ImportedLocal(Arc::new(meta))))
                 }
-                Resolution::YouTube(item) if valid_video_id(&item.id) => {
-                    Some((ytm_track_id(&item.id), QueueSource::Ytm(item.clone())))
-                }
-                _ => None,
+                source => remote_queue_entry(source),
             };
             if Some(row) == first && item.is_some() {
                 start = Some(entries.len());
@@ -209,5 +520,20 @@ impl App {
         self.playlists.screen = None;
         self.hitboxes.invalidate();
         self.set_status(message);
+    }
+}
+
+fn remote_queue_entry(source: &Resolution) -> Option<(crate::core::types::TrackId, QueueSource)> {
+    match source {
+        Resolution::YouTube(item) if valid_video_id(&item.id) => {
+            Some((ytm_track_id(&item.id), QueueSource::Ytm(item.clone())))
+        }
+        Resolution::Yandex(item) => Some((item.track_id(), QueueSource::Yandex(item.clone()))),
+        Resolution::SoundCloud(item) => {
+            Some((item.track_id(), QueueSource::SoundCloud(item.clone())))
+        }
+        Resolution::Spotify(item) => Some((item.track_id(), QueueSource::Spotify(item.clone()))),
+        Resolution::Vk(item) => Some((item.track_id(), QueueSource::Vk(item.clone()))),
+        _ => None,
     }
 }

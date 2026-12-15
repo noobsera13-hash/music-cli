@@ -130,31 +130,99 @@ fn write_tags(
     tags: &Tags,
     cover: Option<Picture>,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    write_tags_with_policy(path, tags, cover, false).map(|_| ())
+}
+
+pub(super) fn refresh(
+    path: &Path,
+    item: &YtTrackItem,
+    cancelled: &impl Fn() -> bool,
+) -> Result<bool, String> {
+    let candidate = format!("https://i.ytimg.com/vi/{}/hqdefault.jpg", item.id);
+    let agent = thumbnails::agent();
+    let has_cover = load_primary_tag(path)
+        .map_err(|_| "Не удалось прочитать теги скачанного файла")?
+        .pictures()
+        .iter()
+        .any(|picture| {
+            matches!(
+                picture.pic_type(),
+                PictureType::CoverFront | PictureType::Other
+            )
+        });
+    let cover = if has_cover {
+        None
+    } else {
+        item.thumbnail
+            .as_deref()
+            .into_iter()
+            .chain([candidate.as_str()])
+            .find_map(|url| {
+                if cancelled() {
+                    return None;
+                }
+                thumbnails::download(&agent, url).and_then(front_cover)
+            })
+    };
+    if cancelled() {
+        return Err(super::youtube_helper::HelperError::Cancelled
+            .message()
+            .into());
+    }
+    let tags = Tags {
+        title: sanitize_text(&item.title),
+        artist: sanitize_text(&item.artist),
+        ..Tags::default()
+    };
+    write_tags_with_policy(path, &tags, cover, true)
+        .map_err(|_| "Не удалось записать теги в скачанный файл".into())
+}
+
+fn load_primary_tag(path: &Path) -> Result<Tag, lofty::error::FileParseError> {
     let tagged = Probe::open(path)?
         .options(ParseOptions::new().read_properties(false))
         .read()?;
-    let mut tag = tagged
+    Ok(tagged
         .primary_tag()
         .cloned()
-        .unwrap_or_else(|| Tag::new(tagged.primary_tag_type()));
-    if !tags.title.is_empty() {
+        .unwrap_or_else(|| Tag::new(tagged.primary_tag_type())))
+}
+
+fn write_tags_with_policy(
+    path: &Path,
+    tags: &Tags,
+    cover: Option<Picture>,
+    only_missing: bool,
+) -> Result<bool, Box<dyn std::error::Error>> {
+    let mut tag = load_primary_tag(path)?;
+    if !tags.title.is_empty() && (!only_missing || tag.title().is_none()) {
         tag.set_title(tags.title.clone());
     }
-    if !tags.artist.is_empty() {
+    if !tags.artist.is_empty() && (!only_missing || tag.artist().is_none()) {
         tag.set_artist(tags.artist.clone());
     }
-    if !tags.album.is_empty() {
+    if !tags.album.is_empty() && (!only_missing || tag.album().is_none()) {
         tag.set_album(tags.album.clone());
     }
-    if let Some(year) = tags.year {
+    if let Some(year) = tags.year
+        && (!only_missing || tag.get_string(ItemKey::RecordingDate).is_none())
+    {
         tag.insert_text(ItemKey::RecordingDate, year.to_string());
     }
-    if let Some(cover) = cover {
+    if let Some(cover) = cover
+        && (!only_missing
+            || !tag.pictures().iter().any(|picture| {
+                matches!(
+                    picture.pic_type(),
+                    PictureType::CoverFront | PictureType::Other
+                )
+            }))
+    {
         tag.remove_picture_type(PictureType::CoverFront);
         tag.push_picture(cover);
     }
     tag.save_to_path(path, WriteOptions::default())?;
-    Ok(())
+    Ok(!tag.pictures().is_empty())
 }
 #[cfg(test)]
 mod tests {
@@ -245,6 +313,58 @@ mod tests {
                 path.display()
             );
         }
+    }
+
+    #[test]
+    fn refresh_fills_missing_fields_and_cover_preserving_existing_title_and_audio() {
+        let fixture = TestLibrary::new();
+        let path = fixture.file("original.flac", FLAC);
+        let initial = Tags {
+            title: "Имя пользователя".into(),
+            ..Tags::default()
+        };
+        write_tags(&path, &initial, None).unwrap();
+        let audio_before = std::fs::read(&path).unwrap();
+        let refreshed = Tags {
+            title: "Другое имя".into(),
+            artist: "Исполнитель".into(),
+            ..Tags::default()
+        };
+        assert!(
+            write_tags_with_policy(
+                &path,
+                &refreshed,
+                front_cover(cover_bytes(ImageFormat::Png)),
+                true
+            )
+            .unwrap()
+        );
+        let meta = inspect_file(&path, &HashMap::new()).unwrap();
+        assert_eq!(meta.title, initial.title);
+        assert_eq!(meta.artist, refreshed.artist);
+        assert_eq!(
+            load_embedded_picture(&path)
+                .unwrap()
+                .to_rgb8()
+                .get_pixel(4, 4),
+            &Rgb(COLOR)
+        );
+        let audio_after = std::fs::read(path).unwrap();
+        // Compare the FLAC audio frames, skipping metadata blocks in each copy.
+        fn frames(data: &[u8]) -> &[u8] {
+            let mut start = 4;
+            loop {
+                let last = data[start] & 0x80 != 0;
+                let size =
+                    u32::from_be_bytes([0, data[start + 1], data[start + 2], data[start + 3]])
+                        as usize;
+                start += 4 + size;
+                if last {
+                    return &data[start..];
+                }
+            }
+        }
+        assert_eq!(frames(&audio_before), frames(&audio_after));
     }
 
     #[test]

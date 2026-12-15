@@ -1,7 +1,5 @@
 use super::md5::hex_digest;
-use super::model::{
-    DeviceCode, RawTrack, YmAccountInfo, YmPlaylist, YmTrackItem, de_opt_u64, de_u64,
-};
+use super::model::{DeviceCode, RawTrack, YmAccountInfo, YmPlaylist, YmTrackItem};
 use serde::Deserialize;
 use std::io::Read;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -17,6 +15,8 @@ const TRACKS_CHUNK: usize = 100;
 
 pub fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
+        .proxy(None)
+        .middleware(crate::core::proxy::route)
         .timeout_connect(Some(Duration::from_secs(8)))
         .timeout_global(Some(Duration::from_secs(20)))
         .user_agent("Yandex-Music-API")
@@ -452,20 +452,95 @@ pub fn fetch_playlists(
         .collect())
 }
 
-#[derive(Deserialize)]
-struct PlaylistDetailResp {
-    result: Option<PlaylistDetail>,
+fn loose_track(value: &serde_json::Value) -> Option<YmTrackItem> {
+    let mut track = value;
+    for _ in 0..4 {
+        if let Some(inner) = track.get("track").or_else(|| track.get("item")) {
+            track = inner;
+        } else {
+            break;
+        }
+    }
+    let object = track.as_object()?;
+    let mut clean = serde_json::Map::new();
+    for key in ["id", "type", "title", "version", "coverUri"] {
+        if let Some(value) = object
+            .get(key)
+            .filter(|v| v.is_string() || key == "id" && v.is_number())
+        {
+            clean.insert(key.into(), value.clone());
+        }
+    }
+    if !clean.contains_key("type")
+        && let Some(kind) = object
+            .get("trackType")
+            .or_else(|| value.get("type"))
+            .filter(|kind| kind.is_string())
+    {
+        clean.insert("type".into(), kind.clone());
+    }
+    for (key, valid) in [
+        (
+            "durationMs",
+            serde_json::Value::is_u64 as fn(&serde_json::Value) -> bool,
+        ),
+        ("available", serde_json::Value::is_boolean),
+    ] {
+        if let Some(value) = object.get(key).filter(|value| valid(value)) {
+            clean.insert(key.into(), value.clone());
+        }
+    }
+    for (key, fields) in [
+        ("artists", &["name"][..]),
+        ("albums", &["id", "title", "coverUri"][..]),
+    ] {
+        if let Some(values) = object.get(key).and_then(serde_json::Value::as_array) {
+            let entries = values
+                .iter()
+                .filter_map(|value| value.as_object())
+                .map(|value| {
+                    serde_json::Value::Object(
+                        fields
+                            .iter()
+                            .filter_map(|key| {
+                                let field = value.get(*key)?;
+                                (field.is_string() || (*key == "id" && field.is_number()))
+                                    .then(|| ((*key).into(), field.clone()))
+                            })
+                            .collect(),
+                    )
+                })
+                .collect();
+            clean.insert(key.into(), serde_json::Value::Array(entries));
+        }
+    }
+    let mut track: YmTrackItem =
+        serde_json::from_value::<RawTrack>(serde_json::Value::Object(clean))
+            .ok()?
+            .into();
+    if track.album_id.is_none() {
+        track.album_id = object
+            .get("id")
+            .and_then(serde_json::Value::as_str)
+            .and_then(|id| id.split_once(':')?.1.parse().ok());
+    }
+    Some(track)
 }
 
-#[derive(Deserialize)]
-struct PlaylistDetail {
-    #[serde(default)]
-    tracks: Vec<PlaylistTrackWrapper>,
-}
-
-#[derive(Deserialize)]
-struct PlaylistTrackWrapper {
-    track: Option<RawTrack>,
+fn playlist_tracks(value: &serde_json::Value) -> Vec<YmTrackItem> {
+    let result = &value["result"];
+    let result = result
+        .as_array()
+        .and_then(|lists| lists.first())
+        .unwrap_or(result);
+    result
+        .pointer("/playlist/tracks")
+        .or_else(|| result.get("tracks"))
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(loose_track)
+        .collect()
 }
 
 pub fn fetch_playlist_tracks(
@@ -486,31 +561,16 @@ pub fn fetch_playlist_tracks(
     if !(200..300).contains(&status) {
         return Err(http_error("Плейлист Яндекс Музыки", status));
     }
-    let parsed: PlaylistDetailResp = response
+    let parsed: serde_json::Value = response
         .body_mut()
         .with_config()
         .limit(16 * 1024 * 1024)
         .read_json()
         .map_err(|_| "Некорректный ответ Яндекса (плейлист)")?;
-    Ok(parsed
-        .result
-        .map(|r| {
-            r.tracks
-                .into_iter()
-                .filter_map(|w| w.track)
-                .map(YmTrackItem::from)
-                .collect()
-        })
-        .unwrap_or_default())
+    Ok(playlist_tracks(&parsed))
 }
 
 // ----- Likes & Batch tracks -------------------------------------------------
-
-#[derive(Deserialize)]
-struct TracksBatch {
-    #[serde(default)]
-    result: Vec<RawTrack>,
-}
 
 pub fn fetch_tracks(
     agent: &ureq::Agent,
@@ -532,40 +592,21 @@ pub fn fetch_tracks(
         if !(200..300).contains(&status) {
             return Err(http_error("Загрузка треков Яндекс Музыки", status));
         }
-        let parsed: TracksBatch = response
+        let parsed: serde_json::Value = response
             .body_mut()
             .with_config()
             .limit(4 * 1024 * 1024)
             .read_json()
             .map_err(|_| "Некорректный ответ Яндекса (треки)")?;
-        out.extend(parsed.result.into_iter().map(YmTrackItem::from));
+        out.extend(
+            parsed["result"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(loose_track),
+        );
     }
     Ok(out)
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RawTrackShort {
-    #[serde(deserialize_with = "de_u64")]
-    id: u64,
-    #[serde(default, deserialize_with = "de_opt_u64")]
-    album_id: Option<u64>,
-}
-
-#[derive(Deserialize)]
-struct LikesResponse {
-    result: Option<TracksListResult>,
-}
-
-#[derive(Deserialize)]
-struct TracksListResult {
-    library: Option<LibraryBlock>,
-}
-
-#[derive(Deserialize)]
-struct LibraryBlock {
-    #[serde(default)]
-    tracks: Vec<RawTrackShort>,
 }
 
 pub fn fetch_likes_tracks(
@@ -585,139 +626,266 @@ pub fn fetch_likes_tracks(
     if !(200..300).contains(&status) {
         return Err(http_error("Лайки Яндекс Музыки", status));
     }
-    let parsed: LikesResponse = response
+    let parsed: serde_json::Value = response
         .body_mut()
         .with_config()
         .limit(8 * 1024 * 1024)
         .read_json()
         .map_err(|_| "Некорректный ответ Яндекса (лайки)")?;
-    let short_tracks = parsed
-        .result
-        .and_then(|r| r.library)
-        .map(|l| l.tracks)
-        .unwrap_or_default();
-    let ids: Vec<String> = short_tracks
+    let likes = like_entries(&parsed);
+    let ids: Vec<_> = likes
         .iter()
-        .map(|st| match st.album_id {
-            Some(album_id) => format!("{}:{album_id}", st.id),
-            None => st.id.to_string(),
-        })
+        .filter(|(_, track)| track.kind.as_deref() != Some("album"))
+        .map(|(_, item)| item.api_id())
         .collect();
-    if ids.is_empty() {
-        return Ok(Vec::new());
-    }
-    fetch_tracks(agent, &ids, token)
+    let mut tracks: std::collections::HashMap<_, _> = fetch_tracks(agent, &ids, token)?
+        .into_iter()
+        .map(|item| (item.id, item))
+        .collect();
+    Ok(likes
+        .into_iter()
+        .map(|(id, stub)| {
+            if stub.kind.as_deref() == Some("album") {
+                return stub;
+            }
+            let Some(mut item) = tracks.remove(&id) else {
+                return stub;
+            };
+            if let Some(kind) = stub.kind.filter(|kind| kind != "track") {
+                item.kind = Some(kind);
+            }
+            item
+        })
+        .collect())
 }
 
-// ----- My Wave (Rotor station) ----------------------------------------------
-
-#[derive(Deserialize)]
-struct WaveResp {
-    result: Option<StationTracksResult>,
+fn like_entries(value: &serde_json::Value) -> Vec<(u64, YmTrackItem)> {
+    value
+        .pointer("/result/library/tracks")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| {
+            let raw = entry
+                .get("track")
+                .or_else(|| entry.get("item"))
+                .unwrap_or(entry);
+            let mut item = loose_track(entry)?;
+            item.album_id = item.album_id.or_else(|| {
+                raw.get("albumId")
+                    .and_then(|id| id.as_u64().or_else(|| id.as_str()?.parse().ok()))
+            });
+            if item.kind.as_deref() == Some("album") {
+                item.available = false;
+                if raw
+                    .get("title")
+                    .and_then(serde_json::Value::as_str)
+                    .is_none()
+                {
+                    item.title = format!("Альбом · {}", item.id);
+                }
+            }
+            Some((item.id, item))
+        })
+        .collect()
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct StationTracksResult {
-    #[serde(default)]
-    sequence: Vec<WaveSequence>,
-    #[serde(default)]
-    batch_id: String,
-}
-
-#[derive(Deserialize)]
-struct WaveSequence {
-    #[serde(rename = "type")]
-    kind: String,
-    #[serde(default)]
-    track: Option<RawTrack>,
-}
-
-pub fn fetch_wave_tracks(
+pub fn set_track_liked(
     agent: &ureq::Agent,
-    station: &str,
-    batch_id: Option<&str>,
-    queue_last_track_id: Option<&str>,
+    uid: u64,
     token: &str,
-) -> Result<(Vec<YmTrackItem>, Option<String>), String> {
-    let mut url = url::Url::parse(&format!("{API}/rotor/station/{station}/tracks"))
-        .map_err(|_| "Некорректный адрес станции Яндекс Музыки")?;
-    {
-        let mut q = url.query_pairs_mut();
-        q.append_pair("settings2", "true");
-        if let Some(bid) = batch_id.filter(|b| !b.is_empty()) {
-            q.append_pair("batch-id", bid);
-        }
-        if let Some(last) = queue_last_track_id.filter(|id| !id.is_empty()) {
-            q.append_pair("queue", last);
-        }
-    }
-    let mut response = agent
-        .get(url.as_str())
+    track_id: &str,
+    liked: bool,
+) -> Result<(), String> {
+    let action = if liked { "add-multiple" } else { "remove" };
+    let response = agent
+        .post(format!("{API}/users/{uid}/likes/tracks/{action}"))
         .header("Authorization", &format!("OAuth {token}"))
         .config()
         .http_status_as_error(false)
         .build()
-        .call()
+        .send_form([("track-ids", track_id)])
         .map_err(|_| "Яндекс Музыка недоступна. Проверь интернет")?;
     let status = response.status().as_u16();
-    if !(200..300).contains(&status) {
-        return Err(http_error("Моя волна Яндекс Музыки", status));
+    if (200..300).contains(&status) {
+        Ok(())
+    } else {
+        Err(http_error("Лайки Яндекс Музыки", status))
     }
-    let parsed: WaveResp = response
-        .body_mut()
-        .with_config()
-        .limit(2 * 1024 * 1024)
-        .read_json()
-        .map_err(|_| "Некорректный ответ Яндекса (Моя волна)")?;
-    let Some(res) = parsed.result else {
-        return Ok((Vec::new(), None));
-    };
-    let tracks = res
-        .sequence
-        .into_iter()
-        .filter(|s| s.kind == "track")
-        .filter_map(|s| s.track)
-        .map(YmTrackItem::from)
-        .collect();
-    let next_batch = (!res.batch_id.is_empty()).then_some(res.batch_id);
-    Ok((tracks, next_batch))
 }
 
-pub fn send_wave_feedback(
+// ----- My Wave (Rotor station) ----------------------------------------------
+
+#[derive(Debug)]
+enum RotorError {
+    UnknownSession,
+    Request(String),
+}
+
+pub type WaveBatch = (Vec<YmTrackItem>, Option<String>);
+
+#[derive(Default)]
+pub struct Rotor {
+    session: Option<String>,
+}
+
+impl Rotor {
+    pub fn load(
+        &mut self,
+        agent: &ureq::Agent,
+        token: &str,
+        queue: &[String],
+        append: bool,
+    ) -> Result<WaveBatch, String> {
+        self.load_with(queue, append, |session, action, body| {
+            rotor_post(agent, token, session, action, body)
+        })
+    }
+
+    fn load_with(
+        &mut self,
+        queue: &[String],
+        append: bool,
+        mut post: impl FnMut(
+            Option<&str>,
+            &str,
+            serde_json::Value,
+        ) -> Result<serde_json::Value, RotorError>,
+    ) -> Result<WaveBatch, String> {
+        if !append {
+            self.session = None;
+        }
+        if let Some(session) = self.session.as_deref() {
+            match post(
+                Some(session),
+                "tracks",
+                serde_json::json!({"queue": queue, "feedbacks": []}),
+            ) {
+                Ok(value) => return Ok(rotor_batch(&value["result"])),
+                Err(RotorError::UnknownSession) => self.session = None,
+                Err(RotorError::Request(message)) => return Err(message),
+            }
+        }
+        let value = post(
+            None,
+            "new",
+            serde_json::json!({
+                "seeds": ["user:onyourwave"], "includeTracksInResponse": true, "queue": queue,
+            }),
+        )
+        .map_err(|error| match error {
+            RotorError::UnknownSession => "Яндекс не открыл новую сессию «Моей волны»".to_owned(),
+            RotorError::Request(message) => message,
+        })?;
+        let result = &value["result"];
+        self.session = result["radioSessionId"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned);
+        if self.session.is_none() {
+            return Err("Ответ «Моей волны» не содержит ID сессии".into());
+        }
+        Ok(rotor_batch(result))
+    }
+
+    pub fn feedback(
+        &mut self,
+        agent: &ureq::Agent,
+        token: &str,
+        batch: Option<&str>,
+        event: &str,
+        track: Option<&str>,
+        played: Option<f64>,
+    ) {
+        let Some(session) = self.session.as_deref() else {
+            return;
+        };
+        let mut payload = serde_json::json!({"type": event, "timestamp": current_iso_timestamp()});
+        if let Some(track) = track {
+            payload["trackId"] = track.into();
+        }
+        if let Some(played) = played {
+            payload["totalPlayedSeconds"] = played.max(0.0).into();
+        }
+        let mut body = serde_json::json!({"event": payload});
+        if let Some(batch) = batch {
+            body["batchId"] = batch.into();
+        }
+        if matches!(
+            rotor_post(agent, token, Some(session), "feedback", body),
+            Err(RotorError::UnknownSession)
+        ) {
+            self.session = None;
+        }
+    }
+}
+
+fn unknown_session(body: &serde_json::Value) -> bool {
+    body.pointer("/result/unknownSession")
+        .and_then(serde_json::Value::as_bool)
+        == Some(true)
+        || body
+            .pointer("/error/name")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|name| name.replace('_', "").eq_ignore_ascii_case("unknownSession"))
+}
+
+fn rotor_batch(result: &serde_json::Value) -> WaveBatch {
+    let tracks = result["sequence"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(loose_track)
+        .filter(|item| item.available && item.is_music())
+        .collect();
+    let batch = result["batchId"]
+        .as_str()
+        .filter(|batch| !batch.is_empty())
+        .map(str::to_owned);
+    (tracks, batch)
+}
+
+fn rotor_post(
     agent: &ureq::Agent,
-    station: &str,
-    batch_id: Option<&str>,
-    event_type: &str,
-    track_id: Option<&str>,
-    total_played_seconds: Option<f64>,
     token: &str,
-) {
-    let Ok(mut url) = url::Url::parse(&format!("{API}/rotor/station/{station}/feedback")) else {
-        return;
-    };
-    if let Some(bid) = batch_id.filter(|b| !b.is_empty()) {
-        url.query_pairs_mut().append_pair("batch-id", bid);
-    }
-    let mut payload = serde_json::json!({
-        "type": event_type,
-        "timestamp": current_iso_timestamp(),
-    });
-    if let Some(obj) = payload.as_object_mut() {
-        if let Some(id) = track_id {
-            obj.insert("trackId".into(), serde_json::Value::String(id.to_string()));
-        }
-        if let Some(secs) = total_played_seconds {
-            obj.insert("totalPlayedSeconds".into(), serde_json::json!(secs));
-        }
-    }
-    let _ = agent
+    session: Option<&str>,
+    action: &str,
+    body: serde_json::Value,
+) -> Result<serde_json::Value, RotorError> {
+    let mut url = url::Url::parse(&format!("{API}/rotor/session/")).expect("constant Yandex API");
+    url.path_segments_mut()
+        .expect("Yandex API supports path segments")
+        .pop_if_empty()
+        .extend(session)
+        .push(action);
+    let mut response = agent
         .post(url.as_str())
         .header("Authorization", &format!("OAuth {token}"))
         .config()
         .http_status_as_error(false)
         .build()
-        .send_json(&payload);
+        .send_json(body)
+        .map_err(|_| RotorError::Request("Яндекс Музыка недоступна. Проверь интернет".into()))?;
+    let status = response.status().as_u16();
+    if status == 204 {
+        return Ok(serde_json::Value::Null);
+    }
+    let value = response
+        .body_mut()
+        .with_config()
+        .limit(2 * 1024 * 1024)
+        .read_json()
+        .ok();
+    if value.as_ref().is_some_and(unknown_session) {
+        return Err(RotorError::UnknownSession);
+    }
+    if !(200..300).contains(&status) {
+        return Err(RotorError::Request(http_error(
+            "Моя волна Яндекс Музыки",
+            status,
+        )));
+    }
+    value.ok_or_else(|| RotorError::Request("Некорректный ответ Яндекса (Моя волна)".into()))
 }
 
 fn current_iso_timestamp() -> String {
@@ -725,7 +893,32 @@ fn current_iso_timestamp() -> String {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or_default();
-    format!("{secs}")
+    iso_timestamp(secs)
+}
+
+fn iso_timestamp(secs: u64) -> String {
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    let (year, month, day) = civil_from_days(days);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        rem / 3600,
+        (rem % 3600) / 60,
+        rem % 60
+    )
+}
+
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let year = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if month <= 2 { year + 1 } else { year }, month, day)
 }
 
 fn http_error(context: &str, status: u16) -> String {
@@ -740,6 +933,76 @@ fn http_error(context: &str, status: u16) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn playlist_skips_unusable_rows_and_keeps_good_nested_and_flat_tracks() {
+        let response = serde_json::json!({"result": {"playlist": {"tracks": [
+            {"track": {"id": "41:7", "title": "Music", "artists": [null, {"name": "Author"}], "albums": null}},
+            {"item": {"track": {"id": 42, "trackType": "podcast", "durationMs": "unknown"}}},
+            {"id": "invalid"}, null, {"meta": {"wrong": true}},
+            {"id": 43, "title": "Flat", "albums": [{"id": 7, "title": "Album"}]}
+        ]}}});
+        let tracks = playlist_tracks(&response);
+        assert_eq!(
+            tracks.iter().map(|track| track.id).collect::<Vec<_>>(),
+            [41, 42, 43]
+        );
+        assert_eq!(tracks[0].artist, "Author");
+        assert_eq!(tracks[0].api_id(), "41:7");
+        assert!(!tracks[1].is_music());
+        assert_eq!(tracks[2].api_id(), "43:7");
+        assert!(playlist_tracks(&serde_json::json!({"result": {"tracks": null}})).is_empty());
+    }
+
+    #[test]
+    fn likes_keep_non_music_types_for_the_toggle_without_treating_albums_as_tracks() {
+        let response = serde_json::json!({"result":{"library":{"tracks":[
+            {"id": 41, "albumId": "7"},
+            {"id": "42", "type": "podcast"},
+            {"id": 43, "type": "audiobook"},
+            {"id": 44, "type": "album", "title": "Collection"},
+            {"missing": true}
+        ]}}});
+        let entries = like_entries(&response);
+        assert_eq!(entries.len(), 4);
+        assert_eq!(entries[0].1.api_id(), "41:7");
+        assert_eq!(
+            entries.iter().filter(|(_, item)| item.is_music()).count(),
+            1
+        );
+        assert_eq!(entries[3].1.title, "Collection");
+        assert!(!entries[3].1.available);
+    }
+
+    #[test]
+    fn expired_rotor_session_restarts_once_with_the_same_history_and_a_fresh_batch() {
+        let mut rotor = Rotor {
+            session: Some("expired".into()),
+        };
+        let queue = vec!["41:7".to_owned(), "42".to_owned()];
+        let mut calls = Vec::new();
+        let (tracks, id) = rotor.load_with(&queue, true, |session, action, body| {
+            assert_eq!(body["queue"], serde_json::json!(queue));
+            calls.push((session.map(str::to_owned), action.to_owned()));
+            if action == "tracks" {
+                assert!(unknown_session(&serde_json::json!({"error": {"name": "unknown_session"}})));
+                return Err(RotorError::UnknownSession);
+            }
+            Ok(serde_json::json!({"result": {"radioSessionId": "fresh", "batchId": "next", "sequence": [
+                {"type": "track", "track": {"id": 43, "title": "Next"}}
+            ]}}))
+        }).unwrap();
+        assert_eq!(
+            calls,
+            [
+                (Some("expired".into()), "tracks".into()),
+                (None, "new".into())
+            ]
+        );
+        assert_eq!(rotor.session.as_deref(), Some("fresh"));
+        assert_eq!(id.as_deref(), Some("next"));
+        assert_eq!(tracks[0].id, 43);
+    }
 
     #[test]
     fn signs_download_path_like_official_client() {

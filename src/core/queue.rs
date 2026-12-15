@@ -1,5 +1,7 @@
 use crate::core::sc::model::ScTrackItem;
+use crate::core::spotify::SpTrack;
 use crate::core::types::{RepeatMode, RequestId, TrackId, TrackMeta, YtTrackItem};
+use crate::core::vk::model::VkTrackItem;
 use crate::core::ym::model::YmTrackItem;
 use crate::core::ytm::model::{BrowseTarget, Continuation};
 use rand::seq::SliceRandom;
@@ -22,6 +24,8 @@ pub enum QueueSource {
     Ytm(YtTrackItem),
     Yandex(YmTrackItem),
     SoundCloud(ScTrackItem),
+    Spotify(SpTrack),
+    Vk(VkTrackItem),
     Radio(Box<TrackMeta>),
 }
 

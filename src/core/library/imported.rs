@@ -44,6 +44,10 @@ impl OriginalTrack {
 pub enum Resolution {
     Local(PathBuf),
     YouTube(YtTrackItem),
+    Yandex(crate::core::ym::model::YmTrackItem),
+    SoundCloud(crate::core::sc::model::ScTrackItem),
+    Spotify(crate::core::spotify::SpTrack),
+    Vk(crate::core::vk::model::VkTrackItem),
     Missed(String),
 }
 
@@ -76,6 +80,7 @@ pub struct Counts {
     pub local: usize,
     pub youtube: usize,
     pub missed: usize,
+    pub remote: usize,
 }
 
 impl Counts {
@@ -83,12 +88,16 @@ impl Counts {
         match resolution {
             Resolution::Local(_) => self.local += 1,
             Resolution::YouTube(_) => self.youtube += 1,
+            Resolution::Yandex(_)
+            | Resolution::SoundCloud(_)
+            | Resolution::Spotify(_)
+            | Resolution::Vk(_) => self.remote += 1,
             Resolution::Missed(_) => self.missed += 1,
         }
     }
 
     pub fn total(self) -> usize {
-        self.local + self.youtube + self.missed
+        self.local + self.youtube + self.missed + self.remote
     }
 }
 
@@ -129,6 +138,36 @@ impl Store {
         Ok(store)
     }
 
+    pub fn add_track(path: &Path, name: &str, entry: ImportedEntry) -> io::Result<Self> {
+        let _lock = lock_atomic_write(path)?;
+        let mut store = Self::load(path)?;
+        if let Some(playlist) = store
+            .playlists
+            .iter_mut()
+            .find(|playlist| playlist.name == name)
+        {
+            playlist.entries.push(entry);
+        } else {
+            store.playlists.push(ImportedPlaylist {
+                name: name.into(),
+                entries: vec![entry],
+                note: None,
+            });
+        }
+        store.save(path)?;
+        Ok(store)
+    }
+
+    fn save(&self, path: &Path) -> io::Result<()> {
+        let bytes = serde_json::to_vec(self)?;
+        if bytes.len() as u64 > MAX_STORE_BYTES {
+            return Err(io::Error::other(
+                "Достигнут предел размера файла плейлистов",
+            ));
+        }
+        atomic_write(path, &bytes)
+    }
+
     fn append(
         path: &Path,
         playlist: ImportedPlaylist,
@@ -142,16 +181,10 @@ impl Store {
         let mut store = Self::load(path)?;
         store.version = VERSION;
         store.playlists.push(playlist);
-        let bytes = serde_json::to_vec(&store)?;
-        if bytes.len() as u64 > MAX_STORE_BYTES {
-            return Err(io::Error::other(
-                "Достигнут предел размера файла плейлистов",
-            ));
-        }
         if cancelled.load(Ordering::Acquire) {
             return Ok(None);
         }
-        atomic_write(path, &bytes)?;
+        store.save(path)?;
         Ok(Some(store))
     }
 }
@@ -579,7 +612,8 @@ mod tests {
                 Counts {
                     local: 1,
                     youtube: 1,
-                    missed: 1
+                    missed: 1,
+                    remote: 0,
                 }
             );
             assert!(
@@ -601,6 +635,49 @@ mod tests {
         );
         assert_eq!(std::fs::read(&path).unwrap(), before);
         assert_eq!(path.parent().unwrap().read_dir().unwrap().count(), 2);
+    }
+
+    #[test]
+    fn streamed_playlist_entries_survive_a_round_trip_and_append_without_downloads() {
+        let fixture = crate::core::library::tests::TestLibrary::new();
+        let store = fixture.0.join("streaming.json");
+        let tracks = [
+            Resolution::YouTube(serde_json::from_value(serde_json::json!({
+                "id": "ExampleId01", "title": "First", "artist": "Artist", "webpage_url": "https://music.youtube.com/watch?v=ExampleId01"
+            })).unwrap()),
+            Resolution::Yandex(serde_json::from_value(serde_json::json!({
+                "id": 10, "title": "Second", "artist": "Artist", "album": "Album", "available": true
+            })).unwrap()),
+            Resolution::SoundCloud(serde_json::from_value(serde_json::json!({
+                "id": "20", "title": "Third", "artist": "Artist"
+            })).unwrap()),
+        ];
+        for resolution in tracks {
+            Store::add_track(
+                &store,
+                "Потоки",
+                ImportedEntry {
+                    original: OriginalTrack::default(),
+                    resolution,
+                },
+            )
+            .unwrap();
+        }
+        let current = Store::load(&store).unwrap();
+        let list = &current.playlists[0];
+        assert_eq!(
+            list.counts(),
+            Counts {
+                local: 0,
+                youtube: 1,
+                remote: 2,
+                missed: 0
+            }
+        );
+        assert!(matches!(&list.entries[1].resolution, Resolution::Yandex(track) if track.id == 10));
+        assert!(
+            matches!(&list.entries[2].resolution, Resolution::SoundCloud(track) if track.id == "20")
+        );
     }
 
     #[test]

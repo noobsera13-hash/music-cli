@@ -19,6 +19,16 @@ pub enum ScRequest {
         request_id: RequestId,
         query: String,
     },
+    Discover {
+        request_id: RequestId,
+        next: Option<String>,
+    },
+    Cache {
+        limit: u64,
+        clear: bool,
+        keep: Vec<PathBuf>,
+        resolving: bool,
+    },
     LoadLikes {
         request_id: RequestId,
     },
@@ -33,6 +43,7 @@ pub enum ScRequest {
     ResolveTrack {
         request_id: RequestId,
         item: ScTrackItem,
+        keep: Vec<PathBuf>,
     },
 }
 
@@ -48,6 +59,14 @@ pub enum ScResponse {
     PlaylistsResults {
         request_id: RequestId,
         result: Result<Vec<ScPlaylist>, String>,
+    },
+    DiscoverResults {
+        request_id: RequestId,
+        result: Result<super::api::DiscoverPage, String>,
+    },
+    CacheStats {
+        stats: super::cache::Stats,
+        cleared: Option<usize>,
     },
     LikesResults {
         request_id: RequestId,
@@ -79,6 +98,7 @@ pub fn spawn_sc_worker(config_dir: PathBuf) -> (Sender<ScRequest>, Receiver<ScRe
 fn run_worker(config_dir: PathBuf, req_rx: Receiver<ScRequest>, res_tx: Sender<ScResponse>) {
     let store = ScSecretStore::new(&config_dir);
     let mut api = ScApi::new(config_dir.join("sc-cache"), None);
+    let mut last_cached = None;
 
     while let Ok(request) = req_rx.recv() {
         match request {
@@ -164,8 +184,44 @@ fn run_worker(config_dir: PathBuf, req_rx: Receiver<ScRequest>, res_tx: Sender<S
                     result,
                 });
             }
-            ScRequest::ResolveTrack { request_id, item } => {
+            ScRequest::Discover { request_id, next } => {
+                let result = api.discover(next.as_deref());
+                let _ = res_tx.send(ScResponse::DiscoverResults { request_id, result });
+            }
+            ScRequest::Cache {
+                limit,
+                clear,
+                mut keep,
+                resolving,
+            } => {
+                api.cache_limit = limit;
+                if resolving {
+                    keep.extend(last_cached.clone());
+                }
+                let (stats, cleared) = if clear {
+                    let (stats, failed) = super::cache::clear(&api.cache_dir, &keep);
+                    (stats, Some(failed))
+                } else {
+                    super::cache::prune(&api.cache_dir, limit, &keep);
+                    (super::cache::stats(&api.cache_dir), None)
+                };
+                let _ = res_tx.send(ScResponse::CacheStats { stats, cleared });
+            }
+            ScRequest::ResolveTrack {
+                request_id,
+                item,
+                mut keep,
+            } => {
                 let result = api.resolve_audio(&item);
+                if let Ok(ResolvedScAudio::CachedFile { path, .. }) = &result {
+                    last_cached = Some(path.clone());
+                    keep.push(path.clone());
+                    super::cache::prune(&api.cache_dir, api.cache_limit, &keep);
+                }
+                let _ = res_tx.send(ScResponse::CacheStats {
+                    stats: super::cache::stats(&api.cache_dir),
+                    cleared: None,
+                });
                 let _ = res_tx.send(ScResponse::TrackResolved {
                     request_id,
                     item,

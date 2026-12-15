@@ -5,14 +5,17 @@ param(
     [ValidatePattern('^[a-zA-Z0-9][a-zA-Z0-9_-]*$')]
     [string]$CommandName = "music",
     [switch]$Uninstall,
-    [switch]$PurgeData
+    [switch]$PurgeData,
+    [string]$LocalExe,
+    [ValidatePattern('^[a-fA-F0-9]{64}$')]
+    [string]$Sha256
 )
 
 $explicitName = $PSBoundParameters.ContainsKey("CommandName")
 & {
     $ErrorActionPreference = "Stop"
     $repo = "noobsera13-hash/music-cli"
-    $binDir = Join-Path $env:LOCALAPPDATA "music-cli"
+    $binDir = [IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA "music-cli"))
     $oldHashes = @(
         "132466ce3055117b7c92c6cb58f59619c12e8648c67123e2bec75465a8838315",
         "5f2a2b293ab62ea19865a6b6529655aa70be98fa71a97fe02862ee06060aa687",
@@ -86,6 +89,8 @@ $explicitName = $PSBoundParameters.ContainsKey("CommandName")
     }
 
     if ($PurgeData -and !$Uninstall) { throw "-PurgeData requires -Uninstall." }
+    if ($LocalExe -and $Uninstall) { throw "-LocalExe cannot be used with -Uninstall." }
+    if ($Sha256 -and !$LocalExe) { throw "-Sha256 requires -LocalExe." }
     Assert-MusicDirectory $binDir
     if ($Uninstall) {
         $target = Join-Path $binDir "$CommandName.exe"
@@ -159,99 +164,181 @@ $explicitName = $PSBoundParameters.ContainsKey("CommandName")
         }
     }
 
+    function Assert-MusicUnlocked([string]$Path) {
+        if (![IO.File]::Exists($Path)) { return }
+        $base = [IO.Path]::GetFileNameWithoutExtension($Path)
+        $running = @(Get-Process -Name $base -ErrorAction SilentlyContinue | Where-Object {
+            try { $_.Path -eq $Path } catch { $false }
+        })
+        if ($running.Count) {
+            $processIds = ($running | ForEach-Object Id) -join ", "
+            throw "Player is running at '$Path' (PID $processIds). Close it and retry."
+        }
+        try {
+            $handle = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+            $handle.Dispose()
+        } catch [IO.IOException] {
+            if (($_.Exception.HResult -band 0xffff) -in @(32, 33, 1224)) {
+                throw "Player file is locked at '$Path'. Close the player and retry."
+            }
+            throw
+        } catch [UnauthorizedAccessException] {
+            throw "Access denied to '$Path'. Check its permissions and retry."
+        }
+    }
+
+    $target = Join-Path $binDir "$CommandName.exe"
+    Assert-MusicUnlocked $target
     New-Item -ItemType Directory -Force -Path $binDir | Out-Null
     $stage = Join-Path $binDir (".music-cli-" + [Guid]::NewGuid().ToString("N"))
     New-Item -ItemType Directory -Path $stage | Out-Null
     $previousTls = [Net.ServicePointManager]::SecurityProtocol
+    $preserveStage = $false
     try {
         [Net.ServicePointManager]::SecurityProtocol = $previousTls -bor [Net.SecurityProtocolType]::Tls12
-        $release = $null
-        $tag = $null
-        try {
-            $release = Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/releases/latest" -UseBasicParsing -Headers @{ "User-Agent" = "music-cli-installer" }
-            $tag = $release.tag_name
-        } catch {
-            # Fallback to web redirect when GitHub API rate-limits shared VPN/NAT IPs.
-            $req = [Net.HttpWebRequest]::Create("https://github.com/$repo/releases/latest")
-            $req.AllowAutoRedirect = $false
-            $req.UserAgent = "music-cli-installer"
-            $resp = $null
-            try {
-                $resp = $req.GetResponse()
-                $loc = $resp.Headers["Location"]
-            } finally {
-                if ($resp) { $resp.Close() }
-            }
-            if ($loc -and $loc -match '/releases/tag/([a-zA-Z0-9][a-zA-Z0-9._-]*)$') {
-                $tag = $Matches[1]
-            } else {
-                throw
-            }
-        }
-        if (!$tag -or $tag -notmatch '^[a-zA-Z0-9][a-zA-Z0-9._-]*$') { throw "Invalid release tag." }
-        $assetName = if ([Environment]::Is64BitOperatingSystem) { "music.exe" } else { "music-windows-x86.exe" }
-        $asset = if ($release) { $release.assets | Where-Object Name -EQ $assetName | Select-Object -First 1 } else { $null }
-        if ($release -and !$asset) { throw "No $assetName in $tag. A manual source build needs Rust and MSVC and may use several GB." }
-        $candidate = Join-Path $stage $assetName
-        $baseUrl = "https://github.com/$repo/releases/download/$tag"
-        try {
-            Invoke-WebRequest -Uri "$baseUrl/$assetName" -OutFile $candidate -UseBasicParsing
-        } catch {
-            throw "No $assetName in $tag (or download failed). A manual source build needs Rust and MSVC and may use several GB."
-        }
-        $actual = Get-MusicHash $candidate
-        $hasSums = $false
-        $sums = Join-Path $stage "SHA256SUMS"
-        if ($release) {
-            if ($release.assets | Where-Object Name -EQ "SHA256SUMS") {
-                Invoke-WebRequest -Uri "$baseUrl/SHA256SUMS" -OutFile $sums -UseBasicParsing
-                $hasSums = $true
+        if ($LocalExe) {
+            $source = Get-Item -LiteralPath $LocalExe
+            if ($source.PSIsContainer -or $source.Extension -ne ".exe") { throw "-LocalExe requires an EXE file." }
+            $tag = "from local EXE"
+            $candidate = Join-Path $stage "candidate.exe"
+            $sourceHash = Get-MusicHash $source.FullName
+            Copy-Item -LiteralPath $source.FullName -Destination $candidate
+            $actual = Get-MusicHash $candidate
+            if ($sourceHash -ne $actual -or ($Sha256 -and $Sha256 -ne $actual)) {
+                throw "SHA-256 mismatch for '$($source.FullName)'."
             }
         } else {
+            $release = $null
+            $tag = $null
             try {
-                Invoke-WebRequest -Uri "$baseUrl/SHA256SUMS" -OutFile $sums -UseBasicParsing
-                $hasSums = $true
+                $release = Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/releases/latest" -UseBasicParsing -Headers @{ "User-Agent" = "music-cli-installer" }
+                $tag = $release.tag_name
             } catch {
-                $hasSums = $false
+                # Fallback to web redirect when GitHub API rate-limits shared VPN/NAT IPs.
+                $req = [Net.HttpWebRequest]::Create("https://github.com/$repo/releases/latest")
+                $req.AllowAutoRedirect = $false
+                $req.UserAgent = "music-cli-installer"
+                $resp = $null
+                try {
+                    $resp = $req.GetResponse()
+                    $loc = $resp.Headers["Location"]
+                } finally {
+                    if ($resp) { $resp.Close() }
+                }
+                if ($loc -and $loc -match '/releases/tag/([a-zA-Z0-9][a-zA-Z0-9._-]*)$') {
+                    $tag = $Matches[1]
+                } else {
+                    throw
+                }
             }
-        }
-        if ($hasSums) {
-            $checksumPattern = '^([a-fA-F0-9]{64})\s+\*?(?:\./)?' + [regex]::Escape($assetName) + '\s*$'
-            $expected = @(Get-Content -LiteralPath $sums | ForEach-Object {
-                if ($_ -match $checksumPattern) { $Matches[1] }
-            })
-            if ($expected.Count -ne 1 -or $expected[0] -ne $actual) {
-                throw "SHA-256 mismatch or missing/duplicate checksum for $assetName."
+            if (!$tag -or $tag -notmatch '^[a-zA-Z0-9][a-zA-Z0-9._-]*$') { throw "Invalid release tag." }
+            $assetName = if ([Environment]::Is64BitOperatingSystem) { "music.exe" } else { "music-windows-x86.exe" }
+            $asset = if ($release) { $release.assets | Where-Object Name -EQ $assetName | Select-Object -First 1 } else { $null }
+            if ($release -and !$asset) { throw "No $assetName in $tag. A manual source build needs Rust and MSVC and may use several GB." }
+            $candidate = Join-Path $stage $assetName
+            $baseUrl = "https://github.com/$repo/releases/download/$tag"
+            try {
+                Invoke-WebRequest -Uri "$baseUrl/$assetName" -OutFile $candidate -UseBasicParsing
+            } catch {
+                throw "No $assetName in $tag (or download failed). A manual source build needs Rust and MSVC and may use several GB."
             }
-        } elseif ($asset -and $asset.digest -match '^sha256:([a-fA-F0-9]{64})$') {
-            if ($Matches[1] -ne $actual) { throw "SHA-256 mismatch for $assetName." }
-        } else {
-            Write-Warning "$tag has no SHA256SUMS asset or SHA-256 metadata."
+            $actual = Get-MusicHash $candidate
+            $hasSums = $false
+            $sums = Join-Path $stage "SHA256SUMS"
+            if ($release) {
+                if ($release.assets | Where-Object Name -EQ "SHA256SUMS") {
+                    Invoke-WebRequest -Uri "$baseUrl/SHA256SUMS" -OutFile $sums -UseBasicParsing
+                    $hasSums = $true
+                }
+            } else {
+                try {
+                    Invoke-WebRequest -Uri "$baseUrl/SHA256SUMS" -OutFile $sums -UseBasicParsing
+                    $hasSums = $true
+                } catch {
+                    $hasSums = $false
+                }
+            }
+            if ($hasSums) {
+                $checksumPattern = '^([a-fA-F0-9]{64})\s+\*?(?:\./)?' + [regex]::Escape($assetName) + '\s*$'
+                $expected = @(Get-Content -LiteralPath $sums | ForEach-Object {
+                    if ($_ -match $checksumPattern) { $Matches[1] }
+                })
+                if ($expected.Count -ne 1 -or $expected[0] -ne $actual) {
+                    throw "SHA-256 mismatch or missing/duplicate checksum for $assetName."
+                }
+            } elseif ($asset -and $asset.digest -match '^sha256:([a-fA-F0-9]{64})$') {
+                if ($Matches[1] -ne $actual) { throw "SHA-256 mismatch for $assetName." }
+            } else {
+                throw "$tag has no published SHA-256. Use a release that provides a checksum."
+            }
         }
         if (!(Test-MusicLaunch $candidate $tag)) {
             throw "The release binary could not launch. Check Windows architecture and the Visual C++ runtime."
         }
 
-        $target = Join-Path $binDir "$CommandName.exe"
         if (Test-MusicConflict $CommandName) { throw "Command $CommandName became occupied. Choose another name." }
         $marker = "$target.music-cli.sha256"
         $markerItem = Get-Item -LiteralPath $marker -Force -ErrorAction SilentlyContinue
         if ($markerItem -and ($markerItem.PSIsContainer -or ($markerItem.Attributes -band [IO.FileAttributes]::ReparsePoint))) {
             throw "Installation metadata path is occupied: $marker"
         }
-        $hashes = @($actual)
-        if (Test-MusicOwned $target) { $hashes += Get-MusicHash $target }
-        Set-Content -LiteralPath $marker -Value $hashes -Encoding Ascii
-        if ([IO.File]::Exists($target)) {
-            [IO.File]::Replace($candidate, $target, [NullString]::Value)
-        } else {
-            [IO.File]::Move($candidate, $target)
+        try {
+            $guard = [IO.File]::Open("$target.install.lock", [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+        } catch [IO.IOException] {
+            throw "Another installer is using '$target'. Retry when it finishes."
         }
-        if (!(Test-MusicLaunch $target $tag)) { throw "Installed file could not launch: $target" }
+        try {
+            if (Test-MusicConflict $CommandName) { throw "Command $CommandName became occupied. Choose another name." }
+            Assert-MusicUnlocked $target
+            $hadOld = [IO.File]::Exists($target)
+            $hashes = @($actual)
+            if ($hadOld) { $hashes += Get-MusicHash $target }
+            $owner = Join-Path $stage "owner"
+            Set-Content -LiteralPath $owner -Value $hashes -Encoding Ascii
+            $backup = Join-Path $stage "previous.exe"
+            $replaced = $false
+            try {
+                if ($hadOld) {
+                    [IO.File]::Replace($candidate, $target, $backup)
+                } else {
+                    [IO.File]::Move($candidate, $target)
+                }
+                $replaced = $true
+                if (!(Test-MusicLaunch $target $tag)) { throw "Installed file could not launch: $target" }
+                if ([IO.File]::Exists($marker)) {
+                    [IO.File]::Replace($owner, $marker, [NullString]::Value)
+                } else {
+                    [IO.File]::Move($owner, $marker)
+                }
+            } catch {
+                $failure = $_
+                if ($replaced -or [IO.File]::Exists($backup)) {
+                    try {
+                        if ($hadOld -and [IO.File]::Exists($target)) {
+                            [IO.File]::Replace($backup, $target, [NullString]::Value)
+                        } elseif ($hadOld) {
+                            [IO.File]::Move($backup, $target)
+                        } else {
+                            [IO.File]::Move($target, $candidate)
+                        }
+                    } catch {
+                        $preserveStage = $true
+                        throw "Install failed at '$target' and automatic recovery failed. Check '$backup'. $failure"
+                    }
+                } elseif ($hadOld) {
+                    Assert-MusicUnlocked $target
+                }
+                throw $failure
+            }
+        } finally {
+            $guard.Dispose()
+        }
     } finally {
         [Net.ServicePointManager]::SecurityProtocol = $previousTls
-        Get-ChildItem -LiteralPath $stage -File -Force | Remove-Item -Force
-        [IO.Directory]::Delete($stage)
+        if (!$preserveStage) {
+            Get-ChildItem -LiteralPath $stage -File -Force | Remove-Item -Force
+            [IO.Directory]::Delete($stage)
+        }
     }
 
     $userPath = [Environment]::GetEnvironmentVariable("Path", "User")

@@ -8,6 +8,7 @@ mod win32;
 use crossbeam_channel::Sender;
 use crossbeam_channel::{Receiver, bounded, unbounded};
 use std::io::IsTerminal;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -55,6 +56,7 @@ pub struct Snapshot {
     pub title: String,
     pub artist: String,
     pub album: String,
+    pub art_file: Option<PathBuf>,
     pub duration_ms: Option<u64>,
     pub position_ms: u64,
     pub status: PlaybackStatus,
@@ -83,8 +85,13 @@ impl Snapshot {
             || self.title != old.title
             || self.artist != old.artist
             || self.album != old.album
+            || self.art_file != old.art_file
             || self.duration_ms != old.duration_ms
     }
+}
+
+pub fn file_uri(path: &Path) -> Option<String> {
+    url::Url::from_file_path(path).ok().map(String::from)
 }
 
 #[derive(Clone)]
@@ -231,5 +238,17 @@ mod tests {
         assert_eq!(background.shared.snapshot(), Snapshot::default());
         assert!(background.commands.is_empty());
         assert!(background.diagnostics.is_empty());
+    }
+
+    #[test]
+    fn file_uri_percent_encodes_spaces_and_unicode() {
+        #[cfg(windows)]
+        let path = Path::new(r"C:\Temp\cover art\обложка 1.png");
+        #[cfg(not(windows))]
+        let path = Path::new("/tmp/cover art/обложка 1.png");
+        let uri = file_uri(path).expect("valid file URI");
+        assert!(uri.starts_with("file:///"));
+        assert!(uri.contains("cover%20art"));
+        assert!(uri.ends_with("%201.png"));
     }
 }

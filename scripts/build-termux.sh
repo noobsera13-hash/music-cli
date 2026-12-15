@@ -56,9 +56,9 @@ esac
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$root"
 build_dir=${CARGO_TARGET_DIR:-target}
-CC="${CC:-clang}" cargo build --release --locked --target "$host" --target-dir "$build_dir" \
+CC="${CC:-clang}" cargo build --profile termux --locked --target "$host" --target-dir "$build_dir" \
     --config "target.$host.linker=\"clang\""
-binary="$build_dir/$host/release/term-player"
+binary="$build_dir/$host/termux/term-player"
 [ -x "$binary" ] || die "Build finished but $binary is missing."
 case "$binary" in /*) ;; *) binary="$root/$binary" ;; esac
 "$binary" --version

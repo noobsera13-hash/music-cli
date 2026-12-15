@@ -2,7 +2,7 @@
 # This recipe builds from source and may use several GB in the build cache.
 # Use the release .pkg.tar.zst with pacman -U for a prebuilt installation.
 pkgname=music-cli
-pkgver=0.4.0
+pkgver=0.5.0
 pkgrel=1
 pkgdesc='Hi-Res terminal audio player with visualizations, lyrics, and streaming'
 arch=('x86_64')

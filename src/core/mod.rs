@@ -6,10 +6,13 @@ pub mod fft;
 pub mod library;
 pub mod lyrics;
 pub mod media_controls;
+pub mod proxy;
 pub mod queue;
 pub mod sc;
+pub mod spotify;
 pub mod stream;
 pub mod types;
+pub mod vk;
 pub mod ym;
 pub mod ytm;
 

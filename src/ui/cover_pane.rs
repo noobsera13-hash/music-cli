@@ -14,9 +14,11 @@ use ratatui::widgets::Paragraph;
 
 #[derive(Debug)]
 pub struct CoverLayout {
+    pub area: Rect,
     pub cover: Rect,
     pub towers: Rect,
     pub perimeter: Option<SquarePerimeter>,
+    pub ring: bool,
 }
 
 impl CoverLayout {
@@ -138,9 +140,11 @@ impl SquarePerimeter {
 
 fn cover_layout(area: Rect, visualizer: VisualizerMode) -> CoverLayout {
     let mut result = CoverLayout {
+        area,
         cover: area,
         towers: Rect::ZERO,
         perimeter: None,
+        ring: false,
     };
     match visualizer {
         VisualizerMode::Perimeter if area.height.min(area.width / 2) >= 10 => {
@@ -158,7 +162,24 @@ fn cover_layout(area: Rect, visualizer: VisualizerMode) -> CoverLayout {
             result.cover = cover;
             result.perimeter = Some(SquarePerimeter { cover, depth });
         }
-        VisualizerMode::Bars | VisualizerMode::Perimeter => {
+        VisualizerMode::Ring if area.height.min(area.width / 2) >= 10 => {
+            let side = area.height.min(area.width / 2);
+            let depth = (side / 5).clamp(2, 5).min((side - 8) / 2);
+            let height = side - 2 * depth;
+            let width = height * 2;
+            result.cover = Rect::new(
+                area.x + (area.width - width) / 2,
+                area.y + (area.height - height) / 2,
+                width,
+                height,
+            );
+            result.ring = true;
+        }
+        VisualizerMode::Bars
+        | VisualizerMode::Perimeter
+        | VisualizerMode::Scope
+        | VisualizerMode::Vectorscope
+        | VisualizerMode::Ring => {
             let height = (area.height / 4).clamp(1, 10).min(area.height);
             result.cover.height -= height;
             result.towers = Rect::new(area.x, result.cover.bottom(), area.width, height);
@@ -194,29 +215,49 @@ pub fn draw_layout(frame: &mut Frame, app: &mut App, placement: CoverLayout) {
     let native = app.graphics.enabled();
     let cover = placement.cover;
     let mode = app.config.cover_mode;
-    let ready =
-        cover.width >= 6 && cover.height >= 4 && request_cover(app, cover, Surface::Cover, mode);
-    let analysis = app.analyzer.frame();
+    let analysis = app.analyzer.frame().clone();
     let (accent1, accent2) = app.cover.accent_rgb();
-    let orbit = (!native
-        && app.config.cover_mode == CoverMode::Disc
-        && app.config.visualizer_mode == VisualizerMode::Perimeter)
-        .then_some(&analysis.bands);
-    if !ready && cover.width >= 6 && cover.height >= 4 {
-        app.cover.render(
-            cover.width.into(),
-            cover.height.into(),
-            app.config.cover_mode,
-            palette,
-            analysis.bass,
-            orbit,
-        );
-        frame.render_widget(
-            AsciiFrameWidget {
-                frame: &app.cover.frame,
-            },
+    let scope_palette = crate::ui::scope::Palette { accent1, accent2 };
+
+    if mode == CoverMode::Cassette {
+        let (title, artist) = app
+            .current_track()
+            .map(|t| (t.title.clone(), t.artist.clone()))
+            .unwrap_or_default();
+        crate::ui::scope::draw_cassette(
+            frame.buffer_mut(),
             cover,
+            app.cover.angle,
+            analysis.bass,
+            &title,
+            &artist,
+            accent1,
+            accent2,
         );
+    } else {
+        let ready = cover.width >= 6
+            && cover.height >= 4
+            && request_cover(app, cover, Surface::Cover, mode);
+        let orbit = (!native
+            && app.config.cover_mode == CoverMode::Disc
+            && app.config.visualizer_mode == VisualizerMode::Perimeter)
+            .then_some(&analysis.bands);
+        if !ready && cover.width >= 6 && cover.height >= 4 {
+            app.cover.render(
+                cover.width.into(),
+                cover.height.into(),
+                app.config.cover_mode,
+                palette,
+                analysis.bass,
+                orbit,
+            );
+            frame.render_widget(
+                AsciiFrameWidget {
+                    frame: &app.cover.frame,
+                },
+                cover,
+            );
+        }
     }
 
     if let Some(perimeter) = placement.perimeter {
@@ -226,15 +267,45 @@ pub fn draw_layout(frame: &mut Frame, app: &mut App, placement: CoverLayout) {
         }
     }
 
-    if !placement.towers.is_empty() {
-        frame.render_widget(
-            FullscreenTowersWidget {
-                analysis,
-                accent1,
-                accent2,
-            },
-            placement.towers,
+    if placement.ring {
+        crate::ui::scope::draw_ring(
+            &mut app.scope_glow,
+            frame.buffer_mut(),
+            placement.area,
+            cover,
+            mode == CoverMode::Disc,
+            &analysis,
+            &scope_palette,
         );
+    }
+
+    if !placement.towers.is_empty() {
+        match app.config.visualizer_mode {
+            VisualizerMode::Scope => crate::ui::scope::draw_scope(
+                &mut app.scope_glow,
+                frame.buffer_mut(),
+                placement.towers,
+                &analysis,
+                &scope_palette,
+            ),
+            VisualizerMode::Vectorscope => crate::ui::scope::draw_vectorscope(
+                &mut app.scope_glow,
+                frame.buffer_mut(),
+                placement.towers,
+                &analysis,
+                &scope_palette,
+            ),
+            _ => {
+                frame.render_widget(
+                    FullscreenTowersWidget {
+                        analysis: &analysis,
+                        accent1,
+                        accent2,
+                    },
+                    placement.towers,
+                );
+            }
+        }
     }
 }
 

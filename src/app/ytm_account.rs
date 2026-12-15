@@ -336,6 +336,9 @@ impl App {
         self.ytm.account.session.cancel();
         self.ytm.account.session = session;
         self.cancel_ytm_download();
+        if let Some(batch) = &self.playlists.batch {
+            batch.cancel();
+        }
         self.ytm.account.uncertain.clear();
         self.ytm.account.pending_edit = None;
         self.ytm.account.dialog = None;

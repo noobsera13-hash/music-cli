@@ -169,6 +169,8 @@ fn run(paths: Vec<PathBuf>, compatibility: bool) -> io::Result<()> {
 
     let frame_budget = Duration::from_millis(33); // ~30 fps
     let mut last_tick = Instant::now();
+    let mut last_draw = last_tick;
+    let mut input_dirty = true;
 
     let res = (|| -> io::Result<()> {
         while !app.should_quit {
@@ -199,26 +201,41 @@ fn run(paths: Vec<PathBuf>, compatibility: bool) -> io::Result<()> {
                 background.window(action);
             }
             background.publish(app.media_snapshot());
-            terminal.draw(|f| ui::draw(f, &mut app))?;
-            if app.graphics.prepare_output(terminal.backend_mut())? {
-                terminal.clear()?;
+            let playing = app.snapshot.state == core::types::TransportState::Playing;
+            if playing || input_dirty || last_draw.elapsed() >= Duration::from_millis(250) {
                 terminal.draw(|f| ui::draw(f, &mut app))?;
+                if app.graphics.prepare_output(terminal.backend_mut())? {
+                    terminal.clear()?;
+                    terminal.draw(|f| ui::draw(f, &mut app))?;
+                }
+                app.graphics.present(terminal.backend_mut())?;
+                last_draw = Instant::now();
+                input_dirty = false;
             }
-            app.graphics.present(terminal.backend_mut())?;
             for event in replay.by_ref() {
                 ui::input::handle_event(&mut app, event);
+                input_dirty = true;
                 if app.should_quit {
                     return Ok(());
                 }
             }
 
             let elapsed = now.elapsed();
-            let timeout = frame_budget.saturating_sub(elapsed);
+            let budget = if playing || input_dirty {
+                frame_budget
+            } else {
+                Duration::from_millis(100)
+            };
+            let timeout = budget.saturating_sub(elapsed);
             if event::poll(timeout)? {
+                input_dirty = true;
                 let evt = event::read()?;
                 ui::input::handle_event(&mut app, evt);
                 // Drain any queued input events in the same frame
-                while event::poll(Duration::ZERO)? {
+                for _ in 0..127 {
+                    if !event::poll(Duration::ZERO)? {
+                        break;
+                    }
                     let next = event::read()?;
                     ui::input::handle_event(&mut app, next);
                     if app.should_quit {

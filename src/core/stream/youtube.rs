@@ -27,6 +27,8 @@ pub enum StreamRequest {
     YtDownload {
         item: YtTrackItem,
         dest_dir: PathBuf,
+        refresh_tags: bool,
+        fallback_dir: Option<PathBuf>,
         session: Session,
         generation: u64,
         job: u64,
@@ -60,29 +62,28 @@ pub struct DownloadedFile {
     pub cover_missing: bool,
 }
 
-fn helper_capabilities(managed_only: bool) -> YtmCapabilities {
+fn helper_capabilities(managed_only: bool) -> Result<YtmCapabilities, HelperError> {
     let deadline = Instant::now() + Duration::from_secs(8);
     let helper = if managed_only {
         find_managed_yt_dlp(deadline)
     } else {
         find_yt_dlp(deadline, &|| false)
-    };
-    let Ok(helper) = helper else {
-        return YtmCapabilities::default();
-    };
+    }?;
     let helper = helper.with_runtime(deadline, &|| false);
     let runtime = helper
         .runtime
         .as_ref()
         .map(|runtime| format!("{} {}", runtime.name, runtime.version));
     let ejs = bundled_ejs(&helper, deadline);
-    YtmCapabilities {
+    Ok(YtmCapabilities {
         helper: true,
         helper_version: Some(helper.version),
+        helper_path: Some(helper.path),
+        probe_error: None,
         runtime,
         ejs,
         checking: false,
-    }
+    })
 }
 
 pub fn spawn_stream_worker() -> (Sender<StreamRequest>, Receiver<StreamResult>) {
@@ -97,6 +98,8 @@ pub fn spawn_stream_worker() -> (Sender<StreamRequest>, Receiver<StreamResult>) 
                     StreamRequest::YtDownload {
                         item,
                         dest_dir,
+                        refresh_tags,
+                        fallback_dir,
                         session,
                         generation,
                         job,
@@ -106,9 +109,18 @@ pub fn spawn_stream_worker() -> (Sender<StreamRequest>, Receiver<StreamResult>) 
                         let spawn = std::thread::Builder::new()
                             .name("youtube-download".into())
                             .spawn(move || {
-                                let result = yt_download(&item, &dest_dir, &session, &|| {
-                                    cancel.load(Ordering::Acquire) || !session.active()
-                                });
+                                let cancelled =
+                                    || cancel.load(Ordering::Acquire) || !session.active();
+                                let result = if refresh_tags {
+                                    refresh_download_tags(
+                                        &item,
+                                        &dest_dir,
+                                        fallback_dir.as_deref(),
+                                        &cancelled,
+                                    )
+                                } else {
+                                    yt_download(&item, &dest_dir, &session, &cancelled)
+                                };
                                 let _ = tx.send(StreamResult::YtDownload {
                                     generation,
                                     job,
@@ -124,9 +136,12 @@ pub fn spawn_stream_worker() -> (Sender<StreamRequest>, Receiver<StreamResult>) 
                             result: Err("Не удалось запустить скачивание".into()),
                         }
                     }
-                    StreamRequest::YtProbeHelper => {
-                        StreamResult::YtHelperProbed(helper_capabilities(false))
-                    }
+                    StreamRequest::YtProbeHelper => StreamResult::YtHelperProbed(
+                        helper_capabilities(false).unwrap_or_else(|error| YtmCapabilities {
+                            probe_error: Some(error.message()),
+                            ..YtmCapabilities::default()
+                        }),
+                    ),
                     StreamRequest::YtInstallHelper => install_yt_dlp_helper(),
                     StreamRequest::RadioSearch { query } => match search_radio_stations(&query) {
                         Ok(list) => StreamResult::RadioSearchDone(list),
@@ -292,6 +307,24 @@ pub fn spawn_resolver(name: &str, responses: Sender<ResolveResponse>) -> Sender<
     tx
 }
 
+fn resolve_args<'a>(session: &Session, url: &'a str) -> Vec<&'a str> {
+    let mut args = vec!["--skip-download"];
+    if matches!(session, Session::Guest) {
+        args.extend([
+            "--extractor-args",
+            "youtube:player_client=android_vr,ios,web,default",
+        ]);
+    }
+    args.extend([
+        "-f",
+        "bestaudio[ext=webm]/bestaudio[ext=m4a]/bestaudio",
+        "--print",
+        "%(.{url,ext,protocol,http_headers,duration,thumbnail,artist,uploader,title})j",
+        url,
+    ]);
+    args
+}
+
 fn yt_resolve(
     item: &YtTrackItem,
     force_refresh: bool,
@@ -304,7 +337,7 @@ fn yt_resolve(
     }
     let deadline = Instant::now() + Duration::from_secs(30);
     let try_direct = || {
-        if session.cookies().is_some() || cancelled() {
+        if !matches!(session, Session::Guest) || cancelled() {
             return None;
         }
         let root = fetch_player()?;
@@ -359,18 +392,7 @@ fn yt_resolve(
     };
 
     let url = format!("https://music.youtube.com/watch?v={}", item.id);
-    let args = [
-        "--skip-download",
-        "--extractor-args",
-        // Preserve the helper's compatible clients in the same process.
-        "youtube:player_client=android_vr,ios,web,default",
-        "-f",
-        "bestaudio[ext=webm]/bestaudio[ext=m4a]/bestaudio",
-        "--print",
-        "%(.{url,ext,protocol,http_headers,duration,thumbnail,artist,uploader,title})j",
-        url.as_str(),
-    ];
-
+    let args = resolve_args(session, &url);
     let out = run_yt_dlp_with_auth(&helper, &args, session, deadline, &cancelled)?;
 
     let Ok(v) = serde_json::from_slice::<Value>(&out.stdout) else {
@@ -453,28 +475,98 @@ fn yt_download(
     session: &Session,
     cancelled: &impl Fn() -> bool,
 ) -> Result<DownloadedFile, String> {
+    DownloadQueue::new(dest_dir.to_owned()).download(item, session, cancelled)
+}
+
+pub(crate) struct DownloadQueue {
+    dest_dir: PathBuf,
+    prepared: Option<Result<PathBuf, HelperError>>,
+    helper: Option<Result<Helper, HelperError>>,
+}
+
+impl DownloadQueue {
+    pub fn new(dest_dir: PathBuf) -> Self {
+        Self {
+            dest_dir,
+            prepared: None,
+            helper: None,
+        }
+    }
+
+    pub fn download(
+        &mut self,
+        item: &YtTrackItem,
+        session: &Session,
+        cancelled: &impl Fn() -> bool,
+    ) -> Result<DownloadedFile, String> {
+        if !valid_video_id(&item.id) {
+            return Err("Некорректный ID YouTube".into());
+        }
+        if cancelled() {
+            return Err(HelperError::Cancelled.message().into());
+        }
+        let dest_dir = self
+            .prepared
+            .get_or_insert_with(|| {
+                prepare_destination(&self.dest_dir).map_err(|_| HelperError::Destination)
+            })
+            .as_ref()
+            .map_err(|error| error.message())?;
+        if let Some(file) = existing_download(dest_dir, &item.id) {
+            return Ok(file);
+        }
+        let helper = self
+            .helper
+            .get_or_insert_with(|| {
+                let deadline = Instant::now() + Duration::from_secs(8);
+                find_yt_dlp(deadline, cancelled)
+                    .map(|helper| helper.with_runtime(deadline, cancelled))
+            })
+            .as_ref()
+            .map_err(|error| error.message())?;
+        download_with_helper(
+            helper,
+            item,
+            dest_dir,
+            session,
+            Instant::now() + Duration::from_secs(300),
+            cancelled,
+        )
+    }
+}
+
+fn refresh_download_tags(
+    item: &YtTrackItem,
+    dest_dir: &Path,
+    fallback: Option<&Path>,
+    cancelled: &impl Fn() -> bool,
+) -> Result<DownloadedFile, String> {
     if !valid_video_id(&item.id) {
         return Err("Некорректный ID YouTube".into());
     }
+    let file = existing_download(dest_dir, &item.id)
+        .or_else(|| fallback.and_then(|folder| existing_download(folder, &item.id)))
+        .ok_or("Скачанный файл этого трека не найден в папке загрузки")?;
+    let dest_dir = file.path.parent().unwrap_or(dest_dir);
+
+    let metadata_error = || "Не удалось обновить теги скачанного файла";
+    let _lock = crate::config::lock_atomic_write(&dest_dir.join(".music-cli-downloads"))
+        .map_err(|_| metadata_error())?;
+    let staging = PrivateDir::in_directory(dest_dir).map_err(|_| metadata_error())?;
+    let temp = staging
+        .directory()
+        .join(file.path.file_name().ok_or_else(metadata_error)?);
+    std::fs::copy(&file.path, &temp).map_err(|_| metadata_error())?;
+    let cover_missing = !download_tags::refresh(&temp, item, cancelled)?;
     if cancelled() {
         return Err(HelperError::Cancelled.message().into());
     }
-    let dest_dir = prepare_destination(dest_dir).map_err(|_| HelperError::Destination.message())?;
-    if let Some(file) = existing_download(&dest_dir, &item.id) {
-        return Ok(file);
-    }
-    let probe_deadline = Instant::now() + Duration::from_secs(8);
-    let helper = find_yt_dlp(probe_deadline, cancelled)
-        .map_err(HelperError::message)?
-        .with_runtime(probe_deadline, cancelled);
-    download_with_helper(
-        &helper,
-        item,
-        &dest_dir,
-        session,
-        Instant::now() + Duration::from_secs(300),
-        cancelled,
-    )
+    std::fs::rename(&temp, &file.path).map_err(|_| metadata_error())?;
+    Ok(DownloadedFile {
+        path: file.path,
+        already_present: false,
+        cover_missing,
+    })
 }
 
 fn prepare_destination(dest_dir: &Path) -> std::io::Result<PathBuf> {
@@ -597,11 +689,9 @@ fn install_yt_dlp_helper() -> StreamResult {
     if let Err(error) = super::youtube_install::install() {
         return StreamResult::YtHelperFailed(error.message().into());
     }
-    let capabilities = helper_capabilities(true);
-    if capabilities.helper {
-        StreamResult::YtHelperInstalled(capabilities)
-    } else {
-        StreamResult::YtHelperFailed(HelperError::Incompatible.message().into())
+    match helper_capabilities(true) {
+        Ok(capabilities) => StreamResult::YtHelperInstalled(capabilities),
+        Err(error) => StreamResult::YtHelperFailed(error.message().into()),
     }
 }
 
@@ -609,6 +699,16 @@ fn install_yt_dlp_helper() -> StreamResult {
 mod tests {
     use super::*;
     use crate::core::ytm::model::{YtmItem, track};
+
+    #[test]
+    fn cookie_playback_lets_the_helper_choose_compatible_clients() {
+        let url = "https://music.youtube.com/watch?v=SampleID001";
+        let guest = resolve_args(&Session::Guest, url);
+        assert!(guest.contains(&"--extractor-args"));
+        let account = resolve_args(&Session::fixture_cookies("listener"), url);
+        assert!(!account.contains(&"--extractor-args"));
+        assert_eq!(account.last(), Some(&url));
+    }
 
     #[test]
     fn prepares_a_missing_download_folder_without_replacing_an_existing_file() {

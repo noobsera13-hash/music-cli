@@ -126,6 +126,9 @@ pub struct LocalState {
     imported: Vec<PlaylistEntry>,
     external_tracks: HashMap<TrackId, TrackMeta>,
     scan_ids: HashSet<TrackId>,
+    watch_roots: Vec<PathBuf>,
+    watcher: Option<crate::core::library::watch::Watcher>,
+    watch_pending: bool,
     recent_downloads: HashSet<TrackId>,
     pub(super) generation: u64,
     pub(super) cache_path: Option<PathBuf>,
@@ -212,6 +215,16 @@ impl App {
         self.list_scroll = 0;
     }
 
+    pub(super) fn poll_library_watch(&mut self) {
+        if let Some(watcher) = &self.local.watcher {
+            self.local.watch_pending |= watcher.changes.try_recv().is_ok();
+        }
+        if self.local.watch_pending && !self.scanning {
+            self.local.watch_pending = false;
+            self.start_library_scan();
+        }
+    }
+
     pub(super) fn start_library_scan(&mut self) {
         self.scan_cancel.store(true, Ordering::Relaxed);
         self.scan_cancel = Arc::new(AtomicBool::new(false));
@@ -219,6 +232,23 @@ impl App {
         self.local.scan_ids.clear();
         self.scanned_count = 0;
         let roots = self.scan_roots();
+        if self.local.watch_roots != roots {
+            self.local.watch_pending = false;
+            self.local.watch_roots.clone_from(&roots);
+            self.local.watcher = if roots.is_empty() || self.local.cache_path.is_none() {
+                None
+            } else {
+                match crate::core::library::watch::Watcher::spawn(roots.clone()) {
+                    Ok(watcher) => Some(watcher),
+                    Err(error) => {
+                        self.set_status(format!(
+                            "Не удалось включить наблюдение за библиотекой · {error}"
+                        ));
+                        None
+                    }
+                }
+            };
+        }
         self.scanning = !roots.is_empty();
         self.reindex_library();
         if self.scanning {

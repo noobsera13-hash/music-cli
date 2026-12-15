@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
-const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+// The standalone yt-dlp binary may need several seconds to unpack on startup.
+const YT_DLP_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+const RUNTIME_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_OUTPUT: u64 = 2 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,6 +23,7 @@ pub enum HelperError {
     MissingEjs,
     Challenge,
     Format,
+    Unavailable,
     Network,
     RateLimited,
     Destination,
@@ -31,7 +34,7 @@ impl HelperError {
     pub fn message(self) -> &'static str {
         match self {
             Self::Missing => "yt-dlp не найден. Нажми I во вкладке YouTube, чтобы установить",
-            Self::Incompatible => "yt-dlp устарел или не запускается. Обнови помощник в настройках",
+            Self::Incompatible => "Версия yt-dlp устарела. Обнови помощник в настройках",
             Self::Launch => "Не удалось запустить yt-dlp. Проверь установку",
             Self::Timeout => "yt-dlp не ответил вовремя. Повтори попытку",
             Self::Cancelled => "Операция YouTube отменена",
@@ -44,10 +47,9 @@ impl HelperError {
             Self::Challenge => {
                 "yt-dlp не решил JavaScript-задачу YouTube. Обнови yt-dlp и JS runtime"
             }
+            Self::Unavailable => "Видео YouTube недоступно, скрыто или удалено",
             Self::Format => "YouTube не предоставил доступный аудиоформат",
-            Self::Network => {
-                "Сетевой сбой при запросе YouTube. Проверь соединение и повтори попытку"
-            }
+            Self::Network => "Сетевой сбой YouTube. Проверь соединение и прокси в O",
             Self::RateLimited => "YouTube ограничил частоту запросов. Попробуй позже",
             Self::Destination => "Не удалось записать файл. Выбери доступную папку",
             Self::Failed => "yt-dlp не получил доступ к аудио. Повтори попытку",
@@ -108,13 +110,17 @@ fn select_helper(
     cancelled: &impl Fn() -> bool,
 ) -> Result<Helper, HelperError> {
     let mut error = HelperError::Missing;
+    let mut seen = std::collections::HashSet::new();
     for path in candidates.filter(|path| path.is_file()) {
+        if !seen.insert(path.clone()) {
+            continue;
+        }
         check(deadline, cancelled)?;
         let mut command = hidden_cmd(&path);
         command.args(["--ignore-config", "--no-plugin-dirs", "--version"]);
         match run(
             &mut command,
-            deadline.min(Instant::now() + PROBE_TIMEOUT),
+            deadline.min(Instant::now() + YT_DLP_PROBE_TIMEOUT),
             cancelled,
         ) {
             Ok(output) if output.status.success() => {
@@ -130,7 +136,14 @@ fn select_helper(
                 }
             }
             Err(HelperError::Cancelled) => return Err(HelperError::Cancelled),
-            _ => {}
+            Err(cause) => {
+                error = cause;
+                continue;
+            }
+            Ok(_) => {
+                error = HelperError::Launch;
+                continue;
+            }
         }
         error = HelperError::Incompatible;
     }
@@ -172,7 +185,7 @@ fn select_runtime(
         command.arg(if name == "quickjs" { "-h" } else { "--version" });
         let result = run(
             &mut command,
-            deadline.min(Instant::now() + PROBE_TIMEOUT),
+            deadline.min(Instant::now() + RUNTIME_PROBE_TIMEOUT),
             cancelled,
         );
         if let Ok(output) = result
@@ -243,7 +256,7 @@ pub fn bundled_ejs(helper: &Helper, deadline: Instant) -> Option<bool> {
     ]);
     let output = run(
         &mut command,
-        deadline.min(Instant::now() + PROBE_TIMEOUT),
+        deadline.min(Instant::now() + YT_DLP_PROBE_TIMEOUT),
         &|| false,
     )
     .ok()?;
@@ -371,6 +384,12 @@ pub fn run_yt_dlp_with_auth(
     deadline: Instant,
     cancelled: &impl Fn() -> bool,
 ) -> Result<Output, String> {
+    if args.iter().any(|arg| {
+        arg.get(..5)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("file:"))
+    }) {
+        return Err("Локальные URL отключены для yt-dlp".into());
+    }
     let cancelled = || cancelled() || !session.active();
     let jar = session.extractor_cookies()?;
     let mut command = hidden_cmd(&helper.path);
@@ -391,6 +410,14 @@ pub fn run_yt_dlp_with_auth(
     let cookies = jar.as_ref().map(|jar| jar.export()).transpose()?;
     if let Some(cookies) = &cookies {
         command.arg("--cookies").arg(cookies.path());
+    }
+    if let Some(url) = args
+        .last()
+        .filter(|url| url.starts_with("https://") || url.starts_with("http://"))
+    {
+        command
+            .arg("--proxy")
+            .arg(crate::core::proxy::helper_proxy(url)?);
     }
     command.args(args);
     let result = run(&mut command, deadline, &cancelled);
@@ -416,7 +443,12 @@ pub fn run_yt_dlp_with_auth(
 fn classify(stderr: &str, runtime: bool) -> HelperError {
     let stderr = stderr.to_ascii_lowercase();
     let has = |parts: &[&str]| parts.iter().any(|part| stderr.contains(part));
-    if has(&["cookies are no longer valid", "cookies have expired"]) {
+    if has(&[
+        "cookies are no longer valid",
+        "cookies have expired",
+        "cookies have likely been rotated",
+        "cookies provided are no longer valid",
+    ]) {
         HelperError::CookiesExpired
     } else if has(&["http error 429", "too many requests"]) {
         HelperError::RateLimited
@@ -429,7 +461,7 @@ fn classify(stderr: &str, runtime: bool) -> HelperError {
         "unable to create directory",
     ]) {
         HelperError::Destination
-    } else if has(&["sign in", "login required", "use --cookies"]) {
+    } else if has(&["sign in", "login required", "use --cookies", "members-only"]) {
         HelperError::Login
     } else if has(&["no supported javascript runtime", "no supported js runtime"])
         || (!runtime && has(&["challenge solving", "javascript challenge"]))
@@ -458,9 +490,20 @@ fn classify(stderr: &str, runtime: bool) -> HelperError {
         "unable to download webpage",
         "unable to download api page",
         "network is unreachable",
+        "proxyerror",
+        "proxy connection",
+        "tunnel connection failed",
+        "http error 407",
         "http error 5",
     ]) {
         HelperError::Network
+    } else if has(&[
+        "video unavailable",
+        "private video",
+        "has been removed",
+        "not available in your country",
+    ]) {
+        HelperError::Unavailable
     } else if has(&[
         "requested format is not available",
         "no video formats found",
@@ -539,6 +582,29 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn detects_slow_starting_helper_and_reports_launch_failures() {
+        let dir = PrivateDir::temporary().unwrap();
+        let marker = dir.path();
+        let dir_path = marker.parent().unwrap();
+        let slow = fake_program(
+            dir_path,
+            "slow",
+            "ping -n 4 127.0.0.1 >nul\necho 2026.12.06\n",
+            "sleep 3\necho 2026.12.06\n",
+        );
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let helper = select_helper(std::iter::once(slow), deadline, &|| false).unwrap();
+        assert_eq!(helper.version, "2026.12.6");
+
+        let invalid = dir_path.join("invalid.exe");
+        std::fs::write(&invalid, b"invalid executable").unwrap();
+        assert!(matches!(
+            select_helper(std::iter::once(invalid), deadline, &|| false),
+            Err(HelperError::Launch)
+        ));
+    }
+
+    #[test]
     fn classifies_helper_failures_without_echoing_diagnostics() {
         let dir = PrivateDir::temporary().unwrap();
         let marker = dir.path();
@@ -556,6 +622,12 @@ pub(crate) mod tests {
             ("n challenge solving failed", HelperError::Challenge),
             ("Requested format is not available", HelperError::Format),
             ("Connection reset", HelperError::Network),
+            ("ProxyError: tunnel connection failed", HelperError::Network),
+            ("Video unavailable", HelperError::Unavailable),
+            (
+                "The account cookies have likely been rotated",
+                HelperError::CookiesExpired,
+            ),
             ("HTTP Error 429", HelperError::RateLimited),
             ("cookies are no longer valid", HelperError::CookiesExpired),
         ]

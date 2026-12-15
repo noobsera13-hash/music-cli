@@ -22,6 +22,10 @@ pub enum TrackSource {
         station_name: String,
         station_uuid: Option<String>,
     },
+    Spotify {
+        uri: String,
+        cover_url: Option<String>,
+    },
 }
 
 impl std::fmt::Debug for TrackSource {
@@ -38,6 +42,10 @@ impl std::fmt::Debug for TrackSource {
             Self::LiveStream { station_name, .. } => formatter
                 .debug_struct("LiveStream")
                 .field("station_name", &redact(station_name))
+                .finish_non_exhaustive(),
+            Self::Spotify { uri, .. } => formatter
+                .debug_struct("Spotify")
+                .field("uri", &redact(uri))
                 .finish_non_exhaustive(),
         }
     }
@@ -230,6 +238,9 @@ pub enum AudioCommand {
     },
     SetVolume(f32), // 0.0..=1.0
     SetEqualizer(crate::core::audio::eq::EqSettings),
+    SetPlaybackSpeed(f32),
+    SetNormalizeLoudness(bool),
+    SetCrossfadeSecs(u8),
     SetDevice {
         request_id: RequestId,
         device_name: Option<String>,
@@ -421,10 +432,12 @@ pub enum SourceTab {
     Radio,
     Yandex,
     SoundCloud,
+    Spotify,
+    Vk,
 }
 
 impl SourceTab {
-    pub const COUNT: usize = 5;
+    pub const COUNT: usize = 7;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -433,6 +446,7 @@ pub enum CoverMode {
     Disc,
     Spin3D,
     StaticGlow,
+    Cassette,
 }
 
 impl CoverMode {
@@ -440,7 +454,8 @@ impl CoverMode {
         match self {
             Self::Disc => Self::Spin3D,
             Self::Spin3D => Self::StaticGlow,
-            Self::StaticGlow => Self::Disc,
+            Self::StaticGlow => Self::Cassette,
+            Self::Cassette => Self::Disc,
         }
     }
 
@@ -449,6 +464,7 @@ impl CoverMode {
             Self::Disc => "диск",
             Self::Spin3D => "3d ось",
             Self::StaticGlow => "статика",
+            Self::Cassette => "кассета",
         }
     }
 }
@@ -493,6 +509,9 @@ pub enum VisualizerMode {
     Bars,
     #[serde(alias = "Orbit")]
     Perimeter,
+    Scope,
+    Vectorscope,
+    Ring,
     Off,
 }
 
@@ -500,7 +519,10 @@ impl VisualizerMode {
     pub fn next(self) -> Self {
         match self {
             Self::Perimeter => Self::Bars,
-            Self::Bars => Self::Off,
+            Self::Bars => Self::Scope,
+            Self::Scope => Self::Vectorscope,
+            Self::Vectorscope => Self::Ring,
+            Self::Ring => Self::Off,
             Self::Off => Self::Perimeter,
         }
     }
@@ -509,6 +531,9 @@ impl VisualizerMode {
         match self {
             Self::Bars => "Столбики",
             Self::Perimeter => "Вокруг обложки",
+            Self::Scope => "Осциллограф",
+            Self::Vectorscope => "Векторскоп",
+            Self::Ring => "Кольцо",
             Self::Off => "Выкл",
         }
     }

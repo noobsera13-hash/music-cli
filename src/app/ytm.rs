@@ -88,6 +88,7 @@ impl BrowserPage {
 pub struct YtmState {
     pub account: AccountState,
     pub(super) download: Option<(u64, crate::core::stream::youtube::CancelOnDrop)>,
+    pub(super) download_refresh_tags: bool,
     pub(super) resolved_cache: crate::core::stream::youtube::ResolvedCache,
     pub current: BrowserPage,
     history: Vec<BrowserPage>,
@@ -115,6 +116,7 @@ impl Default for YtmState {
         Self {
             account: AccountState::default(),
             download: None,
+            download_refresh_tags: false,
             resolved_cache: Default::default(),
             current: BrowserPage::new(BrowseTarget::Home, BrowseTarget::Home, None),
             history: Vec::new(),
@@ -295,6 +297,7 @@ impl App {
 
     pub(super) fn reset_ytm_for_account(&mut self, was_signed_in: bool) {
         self.ytm.session_generation = self.ytm.session_generation.wrapping_add(1);
+        self.ytm.resolved_cache = Default::default();
         self.ytm.page_key += 1;
         self.ytm.history.clear();
         self.ytm.current = BrowserPage::new(BrowseTarget::Home, BrowseTarget::Home, None);

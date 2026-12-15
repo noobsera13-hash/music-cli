@@ -2,14 +2,18 @@ mod background;
 pub mod local;
 pub mod playlists;
 pub mod sc;
+pub mod spotify;
 mod transport;
+pub mod vk;
 pub mod ym;
 pub mod ytm;
 pub mod ytm_account;
 
 use self::local::{LocalRow, LocalState};
 use self::sc::ScState;
+use self::spotify::SpotifyState;
 use self::transport::Transport;
+use self::vk::VkState;
 use self::ym::YmState;
 use self::ytm::YtmState;
 use crate::config::{
@@ -44,7 +48,7 @@ use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 pub struct PendingDevice {
     request_id: RequestId,
@@ -76,11 +80,13 @@ pub struct App {
     pub audio: AudioEngine,
     pub snapshot: PlaybackSnapshot,
     pub analyzer: AudioAnalyzer,
+    pub scope_glow: crate::ui::scope::DotGlow,
     pub cover: CoverRenderer,
     pub graphics: crate::ui::terminal_graphics::GraphicsManager,
     pub art_req_tx: Sender<ArtRequest>,
     pub art_res_rx: Receiver<ArtLoaded>,
     pub loaded_art_track: Option<TrackId>,
+    pub loaded_art_file: Option<PathBuf>,
     art_track: Option<TrackId>,
     terminal_compatibility: bool,
 
@@ -98,6 +104,8 @@ pub struct App {
     pub scan_cancel: Arc<AtomicBool>,
     pub scanning: bool,
     pub scanned_count: usize,
+    library_index_dirty: bool,
+    library_reindexed: Instant,
     pub roots: Vec<PathBuf>,
     library_startup: Receiver<LibraryStartup>,
 
@@ -119,6 +127,12 @@ pub struct App {
     pub sc: ScState,
     sc_req_tx: Sender<crate::core::sc::worker::ScRequest>,
     sc_res_rx: Receiver<crate::core::sc::worker::ScResponse>,
+    pub spotify: SpotifyState,
+    spotify_req_tx: Sender<crate::core::spotify::SpRequest>,
+    spotify_res_rx: Receiver<crate::core::spotify::SpResponse>,
+    pub vk: VkState,
+    vk_req_tx: Sender<crate::core::vk::worker::VkRequest>,
+    vk_res_rx: Receiver<crate::core::vk::worker::VkResponse>,
     catalog_tx: Sender<CatalogRequest>,
     catalog_rx: Receiver<CatalogResponse>,
     resolve_tx: Sender<ResolveRequest>,
@@ -152,6 +166,7 @@ pub struct App {
     pub status_msg: Option<(String, Instant)>,
     pub audio_output_error: Option<String>,
     pub background_diagnostics: Vec<String>,
+    pub resolve_ms: Option<u128>,
     media_seek_serial: u64,
     #[cfg(windows)]
     pub tray_toggle_requested: bool,
@@ -166,6 +181,7 @@ pub struct App {
 impl App {
     pub fn new(cli_paths: Vec<PathBuf>, terminal_compatibility: bool) -> Result<Self, String> {
         let (config, config_error) = load_config();
+        crate::core::proxy::configure(config.proxy_url.as_deref());
         let (startup_tx, library_startup) = crossbeam_channel::bounded(1);
         let startup_config = config.clone();
         std::thread::Builder::new()
@@ -192,6 +208,17 @@ impl App {
             .audio
             .cmd_tx
             .send(AudioCommand::SetEqualizer(app.config.equalizer));
+        let _ = app
+            .audio
+            .cmd_tx
+            .send(AudioCommand::SetPlaybackSpeed(app.config.playback_speed));
+        let _ = app.audio.cmd_tx.send(AudioCommand::SetNormalizeLoudness(
+            app.config.normalize_loudness,
+        ));
+        let _ = app
+            .audio
+            .cmd_tx
+            .send(AudioCommand::SetCrossfadeSecs(app.config.crossfade_secs));
         app.refresh_discord();
         app.terminal_compatibility = terminal_compatibility;
         app.library_startup = library_startup;
@@ -206,6 +233,7 @@ impl App {
             crate::config::app_data_dir().join("imported-playlists.json"),
         );
         app.restore_ytm_account();
+        app.sc_cache_request(false);
         app.initialize_active_tab();
         Ok(app)
     }
@@ -250,6 +278,9 @@ impl App {
             crate::core::ym::worker::spawn_ym_worker(crate::config::app_data_dir());
         let (sc_req_tx, sc_res_rx) =
             crate::core::sc::worker::spawn_sc_worker(crate::config::app_data_dir());
+        let (spotify_req_tx, spotify_res_rx) = crate::core::spotify::spawn_worker();
+        let (vk_req_tx, vk_res_rx) =
+            crate::core::vk::worker::spawn_vk_worker(crate::config::app_data_dir());
         let (resolve_results, resolve_rx) = crossbeam_channel::bounded(16);
         let resolve_tx = spawn_resolver("ytm-resolve", resolve_results.clone());
         let prefetch_tx = spawn_resolver("ytm-prefetch", resolve_results);
@@ -267,16 +298,24 @@ impl App {
             sc: ScState::default(),
             sc_req_tx,
             sc_res_rx,
+            spotify: SpotifyState::default(),
+            spotify_req_tx,
+            spotify_res_rx,
+            vk: VkState::default(),
+            vk_req_tx,
+            vk_res_rx,
             config,
             config_save_error: None,
             audio,
             snapshot,
             analyzer,
+            scope_glow: crate::ui::scope::DotGlow::default(),
             cover: CoverRenderer::new(),
             graphics: Default::default(),
             art_req_tx,
             art_res_rx,
             loaded_art_track: None,
+            loaded_art_file: None,
             art_track: None,
             terminal_compatibility: false,
             lyrics: LyricsState::Idle,
@@ -290,6 +329,8 @@ impl App {
             scan_cancel: Arc::new(AtomicBool::new(false)),
             scanning: false,
             scanned_count: 0,
+            library_index_dirty: false,
+            library_reindexed: Instant::now() - Duration::from_secs(1),
             roots: Vec::new(),
             library_startup: crossbeam_channel::never(),
             tracks_by_id: HashMap::new(),
@@ -329,6 +370,7 @@ impl App {
             status_msg: None,
             audio_output_error: None,
             background_diagnostics: Vec::new(),
+            resolve_ms: None,
             media_seek_serial: 0,
             #[cfg(windows)]
             tray_toggle_requested: false,
@@ -422,7 +464,10 @@ impl App {
         self.handle_ytm_account();
         self.poll_ym();
         self.poll_sc();
+        self.poll_spotify();
+        self.poll_vk();
         self.poll_playlist_import();
+        self.poll_playlist_download();
         self.snapshot = self.audio.snapshot();
         self.refresh_pause_request();
         while let Ok(response) = self.catalog_rx.try_recv() {
@@ -441,6 +486,7 @@ impl App {
                     job,
                     result,
                 } => {
+                    let mut refresh_tags = false;
                     if self
                         .ytm
                         .download
@@ -448,6 +494,7 @@ impl App {
                         .is_some_and(|(active, _)| *active == job)
                     {
                         self.ytm.download = None;
+                        refresh_tags = std::mem::take(&mut self.ytm.download_refresh_tags);
                     }
                     if let Ok(file) = &result {
                         refresh_library |= self.index_download(&file.path);
@@ -458,7 +505,11 @@ impl App {
                                 self.set_status(format!("Файл уже есть · {}", file.path.display()))
                             }
                             Ok(file) => {
-                                let message = if file.cover_missing {
+                                let message = if refresh_tags && file.cover_missing {
+                                    "Теги обновлены · обложка недоступна"
+                                } else if refresh_tags {
+                                    "Теги и обложка обновлены"
+                                } else if file.cover_missing {
                                     "Скачано без обложки"
                                 } else {
                                     "Скачано"
@@ -602,6 +653,7 @@ impl App {
         if self.art_track != self.snapshot.track_id {
             self.art_track = self.snapshot.track_id;
             self.loaded_art_track = None;
+            self.loaded_art_file = None;
             self.graphics.invalidate();
             self.cover.set_texture(
                 Arc::new(CoverTexture::procedural(self.art_track.unwrap_or(42))),
@@ -625,6 +677,7 @@ impl App {
         // Apply loaded artwork if it matches the currently playing track
         while let Ok(loaded) = self.art_res_rx.try_recv() {
             if self.art_track == Some(loaded.track_id) {
+                self.loaded_art_file = loaded.art_file;
                 self.graphics.invalidate();
                 self.cover
                     .set_texture(loaded.texture, self.config.transition_particles);
@@ -667,15 +720,25 @@ impl App {
         self.analyzer.update(dt_secs, is_playing);
 
         self.drain_library_events();
+        self.poll_library_watch();
     }
 
     fn drain_library_events(&mut self) {
         let mut dirty = false;
+        let until = Instant::now() + Duration::from_millis(4);
         while let Ok(event) = self.library_rx.try_recv() {
             dirty |= self.apply_library_event(event);
+            if Instant::now() >= until {
+                break;
+            }
         }
-        if dirty {
+        self.library_index_dirty |= dirty;
+        if self.library_index_dirty
+            && (!self.scanning || self.library_reindexed.elapsed() >= Duration::from_millis(250))
+        {
+            self.library_index_dirty = false;
             self.reindex_library();
+            self.library_reindexed = Instant::now();
         }
     }
 
@@ -849,6 +912,7 @@ impl App {
             || self.ytm.account.dialog.is_some()
             || self.ym.auth_dialog.is_some()
             || self.sc.auth_dialog.is_some()
+            || self.vk.auth_dialog.is_some()
             || self.playlists.screen.is_some()
             || self.lyrics_attachment.is_some()
     }
@@ -961,6 +1025,8 @@ impl App {
             SourceTab::Radio => &self.radio_search,
             SourceTab::Yandex => &self.ym.search,
             SourceTab::SoundCloud => &self.sc.search,
+            SourceTab::Spotify => &self.spotify.search,
+            SourceTab::Vk => &self.vk.search,
         }
     }
 
@@ -971,6 +1037,8 @@ impl App {
             SourceTab::Radio => &mut self.radio_search,
             SourceTab::Yandex => &mut self.ym.search,
             SourceTab::SoundCloud => &mut self.sc.search,
+            SourceTab::Spotify => &mut self.spotify.search,
+            SourceTab::Vk => &mut self.vk.search,
         }
     }
 
@@ -1013,6 +1081,12 @@ impl App {
         if self.active_tab == SourceTab::SoundCloud {
             self.init_sc_tab();
         }
+        if self.active_tab == SourceTab::Spotify {
+            self.init_spotify_tab();
+        }
+        if self.active_tab == SourceTab::Vk {
+            self.init_vk_tab();
+        }
     }
 
     pub fn submit_search(&mut self) {
@@ -1029,6 +1103,8 @@ impl App {
             }
             SourceTab::Yandex => self.submit_ym_search(),
             SourceTab::SoundCloud => self.submit_sc_search(),
+            SourceTab::Spotify => self.submit_spotify_search(),
+            SourceTab::Vk => self.submit_vk_search(),
         }
     }
 
@@ -1082,10 +1158,12 @@ impl App {
             }
             SourceTab::Yandex => self.ym_activate(),
             SourceTab::SoundCloud => self.sc_activate(),
+            SourceTab::Spotify => self.spotify_activate_selected(),
+            SourceTab::Vk => self.vk_activate_selected(),
         }
     }
 
-    pub fn download_selected_yt(&mut self) {
+    pub fn download_selected_yt(&mut self, refresh_tags: bool) {
         if self.active_tab != SourceTab::YouTube {
             return;
         }
@@ -1104,6 +1182,11 @@ impl App {
             .or(self.local.download_dir.as_ref())
             .cloned()
             .unwrap_or_else(|| crate::config::app_data_dir().join("downloads"));
+        let fallback_dir = self
+            .config
+            .import_download_dir
+            .clone()
+            .filter(|folder| refresh_tags && *folder != dest_dir);
         let job = self.alloc_req();
         let cancel = CancelOnDrop::default();
         if self
@@ -1113,6 +1196,8 @@ impl App {
                 generation: self.ytm.session_generation,
                 item,
                 dest_dir,
+                refresh_tags,
+                fallback_dir,
                 job,
                 cancel: cancel.flag(),
             })
@@ -1120,6 +1205,7 @@ impl App {
         {
             self.ytm.playback_error = None;
             self.ytm.download = Some((job, cancel));
+            self.ytm.download_refresh_tags = refresh_tags;
         } else {
             self.set_status("Скачивание занято. Повтори попытку");
         }
@@ -1184,10 +1270,26 @@ impl App {
         self.persist_config();
     }
 
-    pub fn open_settings(&mut self) {
+    pub fn set_proxy(&mut self, input: &str) -> Result<(), String> {
+        let input = input.trim();
+        if !input.is_empty() && !crate::core::proxy::validate(input) {
+            return Err("Введи адрес HTTP, HTTPS или SOCKS-прокси".into());
+        }
+        self.config.proxy_url = (!input.is_empty()).then(|| input.to_owned());
+        crate::core::proxy::configure(self.config.proxy_url.as_deref());
+        self.persist_config();
+        Ok(())
+    }
+
+    pub fn refresh_audio_devices(&mut self) {
         self.audio_devices = list_output_devices();
         self.audio_devices.sort();
         self.audio_devices.dedup();
+        self.hitboxes.invalidate();
+    }
+
+    pub fn open_settings(&mut self) {
+        self.refresh_audio_devices();
         self.show_settings = true;
         self.hitboxes.invalidate();
     }
@@ -1319,6 +1421,8 @@ impl App {
             }
             SourceTab::Yandex => self.move_ym_selection(delta),
             SourceTab::SoundCloud => self.move_sc_selection(delta),
+            SourceTab::Spotify => self.move_spotify_selection(delta),
+            SourceTab::Vk => self.move_vk_selection(delta),
         }
     }
 
@@ -1353,12 +1457,138 @@ impl App {
                     self.sc_activate();
                 }
             }
+            SourceTab::Spotify => {
+                let idx = self.spotify.scroll + row;
+                if idx < self.spotify.visible_len() {
+                    self.spotify.selected = idx;
+                    self.spotify_activate_selected();
+                }
+            }
+            SourceTab::Vk => {
+                let idx = self.vk.scroll + row;
+                if idx < self.vk.visible_len() {
+                    self.vk.selected = idx;
+                    self.vk_activate_selected();
+                }
+            }
         }
     }
 
     pub fn toggle_icon_set(&mut self) {
         self.config.icon_set = self.config.icon_set.toggle();
         self.persist_config();
+    }
+
+    pub fn adjust_playback_speed(&mut self, delta: f32) {
+        let next = ((self.config.playback_speed + delta) * 20.0).round() / 20.0;
+        self.set_playback_speed(next);
+    }
+
+    pub fn set_playback_speed(&mut self, speed: f32) {
+        let clamped = speed.clamp(0.5, 2.0);
+        self.config.playback_speed = clamped;
+        let _ = self
+            .audio
+            .cmd_tx
+            .send(AudioCommand::SetPlaybackSpeed(clamped));
+        self.persist_config();
+        self.set_status(format!("Скорость: {clamped:.2}x"));
+    }
+
+    pub fn toggle_normalize_loudness(&mut self) {
+        self.config.normalize_loudness = !self.config.normalize_loudness;
+        let enabled = self.config.normalize_loudness;
+        let _ = self
+            .audio
+            .cmd_tx
+            .send(AudioCommand::SetNormalizeLoudness(enabled));
+        self.persist_config();
+        self.set_status(if enabled {
+            "Нормализация громкости: вкл (пропускается в Exclusive)"
+        } else {
+            "Нормализация громкости: выкл"
+        });
+    }
+
+    pub fn cycle_crossfade_secs(&mut self) {
+        self.config.crossfade_secs = match self.config.crossfade_secs {
+            0 => 2,
+            2 => 4,
+            _ => 0,
+        };
+        let secs = self.config.crossfade_secs;
+        let _ = self.audio.cmd_tx.send(AudioCommand::SetCrossfadeSecs(secs));
+        self.persist_config();
+        self.set_status(if secs == 0 {
+            "Плавный переход: выкл".to_string()
+        } else {
+            format!("Плавный переход: {secs} с (пропускается в Exclusive/Радио)")
+        });
+    }
+
+    pub fn diagnostics_report(&self) -> String {
+        let term = crate::ui::appearance::detected_terminal();
+        let compat_reason = crate::ui::appearance::compatibility_reason().unwrap_or("нет");
+        let color_mode = if self.compatibility_mode() {
+            format!("Compat/ASCII ({compat_reason})")
+        } else {
+            "TrueColor".into()
+        };
+        let graphics = self
+            .hd_fallback()
+            .unwrap_or_else(|| self.graphics.caps().description());
+        let output = self
+            .snapshot
+            .output_format
+            .as_ref()
+            .map(|o| {
+                format!(
+                    "{} ({:?}, {} Hz, {} ch)",
+                    o.device_name, o.mode, o.sample_rate, o.channels
+                )
+            })
+            .unwrap_or_else(|| "нет активного выхода".into());
+        let proxy = crate::core::proxy::status();
+        let helper = &self.ytm.capabilities;
+        let report = format!(
+            "music-cli v{}\nOS: {} / {}\nТерминал: {}\nЦвет: {}\nГрафика: {}\nМышь: захват активен (в Windows Terminal отключи выделение Shift+клик при необходимости)\nАудиовыход: {}\nUnderruns: {}\nСкорость: {:.2}x | Нормализация: {} | Кроссфейд: {} с\nПрокси: {}\nyt-dlp: {} ({})\nJS runtime: {}",
+            env!("CARGO_PKG_VERSION"),
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+            term,
+            color_mode,
+            graphics,
+            output,
+            self.snapshot.underruns,
+            self.config.playback_speed,
+            if self.config.normalize_loudness {
+                "вкл"
+            } else {
+                "выкл"
+            },
+            self.config.crossfade_secs,
+            proxy,
+            if helper.helper { "ok" } else { "нет" },
+            helper.helper_version.as_deref().unwrap_or("—"),
+            helper.runtime.as_deref().unwrap_or("не найден"),
+        );
+        redact(&report)
+    }
+
+    pub fn copy_diagnostics(&mut self) {
+        use base64::Engine;
+        use std::io::Write;
+        let report = self.diagnostics_report();
+        let encoded = base64::engine::general_purpose::STANDARD.encode(report.as_bytes());
+        let mut stdout = std::io::stdout();
+        let _ = write!(stdout, "\x1b]52;c;{encoded}\x07");
+        let _ = stdout.flush();
+        let path = crate::config::app_data_dir().join("diagnostics.txt");
+        let _ = crate::config::atomic_write(&path, report.as_bytes());
+        self.set_status(format!(
+            "Диагностика скопирована (и сохранена в {})",
+            path.display()
+        ));
     }
 
     pub fn apply_equalizer(&mut self, settings: EqSettings) {
@@ -1402,6 +1632,9 @@ impl App {
     pub fn shutdown(&mut self) -> Option<&str> {
         self.discord.shutdown();
         self.scan_cancel.store(true, Ordering::Relaxed);
+        if let Some(batch) = &self.playlists.batch {
+            batch.cancel();
+        }
         self.cancel_ytm_download();
         self.transport = transport::Transport::default();
         self.persist_config();

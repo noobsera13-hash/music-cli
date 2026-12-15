@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::Ordering;
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Clone, PartialEq, Serialize)]
 pub struct AppConfig {
     pub version: u32,
     pub library_roots: Vec<PathBuf>,
@@ -38,9 +38,15 @@ pub struct AppConfig {
     pub ytm_player_view: bool,
     pub zen_hands: bool,
     pub transition_particles: bool,
+    pub proxy_url: Option<String>,
+    pub import_download_dir: Option<PathBuf>,
+    pub sc_cache_limit_mb: u64,
     pub audio_device: Option<String>,
     pub output_mode: OutputMode,
     pub equalizer: EqSettings,
+    pub playback_speed: f32,
+    pub normalize_loudness: bool,
+    pub crossfade_secs: u8,
     pub discord_rpc_enabled: bool,
     pub discord_rpc_client_id: String,
     pub favorite_stations: Vec<RadioStation>,
@@ -52,6 +58,20 @@ pub struct AppConfig {
     pub tray_enabled: bool,
     #[serde(flatten)]
     extra: BTreeMap<String, serde_json::Value>,
+}
+
+impl std::fmt::Debug for AppConfig {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("AppConfig")
+            .field("version", &self.version)
+            .field("library_roots", &self.library_roots)
+            .field(
+                "proxy_url",
+                &self.proxy_url.as_deref().map(|_| "<настроен>"),
+            )
+            .finish_non_exhaustive()
+    }
 }
 
 fn take_value<T: DeserializeOwned>(
@@ -99,9 +119,15 @@ impl<'de> Deserialize<'de> for AppConfig {
             ytm_player_view,
             zen_hands,
             transition_particles,
+            proxy_url,
+            import_download_dir,
+            sc_cache_limit_mb,
             audio_device,
             output_mode,
             equalizer,
+            playback_speed,
+            normalize_loudness,
+            crossfade_secs,
             discord_rpc_enabled,
             discord_rpc_client_id,
             favorite_stations,
@@ -150,9 +176,15 @@ impl Default for AppConfig {
             ytm_player_view: false,
             zen_hands: false,
             transition_particles: true,
+            proxy_url: None,
+            import_download_dir: None,
+            sc_cache_limit_mb: 512,
             audio_device: None,
             output_mode: OutputMode::Shared,
             equalizer: EqSettings::default(),
+            playback_speed: 1.0,
+            normalize_loudness: false,
+            crossfade_secs: 0,
             discord_rpc_enabled: false,
             discord_rpc_client_id: String::new(),
             favorite_stations: Vec::new(),
@@ -299,6 +331,9 @@ fn merge_config_changes(saved: &mut AppConfig, previous: &AppConfig, current: &A
         };
     }
     merge!(
+        proxy_url,
+        import_download_dir,
+        sc_cache_limit_mb,
         library_roots,
         volume,
         shuffle,
@@ -742,6 +777,8 @@ mod tests {
             config.tab_views,
             [
                 PlayerView::CoverOnly,
+                PlayerView::Split,
+                PlayerView::Split,
                 PlayerView::Split,
                 PlayerView::Split,
                 PlayerView::Split,

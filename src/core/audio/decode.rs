@@ -79,6 +79,8 @@ pub struct TrackDecoder {
     local_flac_path: Option<PathBuf>,
     skip_input_frames: usize,
     source_format: SourceFormatInfo,
+    pub(super) http_open_ms: Option<u128>,
+    pub(super) decode_ms: u128,
 
     // Scratch buffer for interleaved f32 samples from decoded packets
     decode_scratch: Vec<f32>,
@@ -135,6 +137,7 @@ impl TrackDecoder {
         stream_open: Option<&HttpOpenOptions>,
     ) -> Result<Self, DecodeError> {
         let mut hint = Hint::new();
+        let open_started = std::time::Instant::now();
         let (media_src, seekable, is_live, codec_fallback): (
             Box<dyn MediaSource>,
             bool,
@@ -169,7 +172,10 @@ impl TrackDecoder {
                 (Box::new(src), sk, false, ext.to_ascii_uppercase())
             }
             TrackSource::LiveStream { url, .. } => {
-                let src = LiveIcySource::open(url.clone(), icy_title_tx)?;
+                let cancel = stream_open
+                    .map(|options| options.cancel.clone())
+                    .unwrap_or_default();
+                let src = LiveIcySource::open(url.clone(), icy_title_tx, cancel)?;
                 let label = if let Some(ref mime) = src.mime_hint {
                     hint.mime_type(mime);
                     if mime.contains("aac") {
@@ -186,8 +192,16 @@ impl TrackDecoder {
                 };
                 (Box::new(src), false, true, label.to_string())
             }
+            TrackSource::Spotify { uri, .. } => {
+                hint.with_extension("ogg");
+                let src = crate::core::spotify::open_media_source(uri)?;
+                (src, true, false, "VORBIS".to_string())
+            }
         };
 
+        let http_open_ms = (!matches!(playable.source, TrackSource::Local(_)))
+            .then(|| open_started.elapsed().as_millis());
+        let decode_started = std::time::Instant::now();
         let format = probe_audio(&hint, media_src)
             .map_err(|error| DecodeError::from_symphonia(error, |e| {
                 if !seekable && matches!(codec_fallback.as_str(), "M4A" | "MP4") {
@@ -287,6 +301,8 @@ impl TrackDecoder {
                 channels: src_channels,
                 bit_depth,
             },
+            http_open_ms,
+            decode_ms: decode_started.elapsed().as_millis(),
             decode_scratch: Vec::with_capacity(8192),
             src_queue: VecDeque::with_capacity(8192),
             out_queue: VecDeque::with_capacity(8192),

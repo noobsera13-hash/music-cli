@@ -1,6 +1,7 @@
 pub mod imported;
 pub mod index;
 pub mod playlists;
+pub mod watch;
 
 use crate::config::atomic_write;
 use crate::core::types::{SortDir, SortField, TrackId, TrackMeta, TrackSource};

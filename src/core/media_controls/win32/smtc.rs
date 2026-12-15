@@ -8,6 +8,8 @@ use windows::Media::{
     SystemMediaTransportControlsButtonPressedEventArgs,
     SystemMediaTransportControlsTimelineProperties,
 };
+use windows::Storage::StorageFile;
+use windows::Storage::Streams::RandomAccessStreamReference;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::WinRT::{
     ISystemMediaTransportControlsInterop, RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize,
@@ -109,6 +111,15 @@ impl Smtc {
                 music.SetTitle(&HSTRING::from(&current.title))?;
                 music.SetArtist(&HSTRING::from(&current.artist))?;
                 music.SetAlbumTitle(&HSTRING::from(&current.album))?;
+                if let Some(path) = &current.art_file {
+                    if let Ok(async_op) =
+                        StorageFile::GetFileFromPathAsync(&HSTRING::from(path.as_path()))
+                        && let Ok(file) = async_op.join()
+                        && let Ok(thumb) = RandomAccessStreamReference::CreateFromFile(&file)
+                    {
+                        let _ = updater.SetThumbnail(&thumb);
+                    }
+                }
             }
             updater.Update()?;
         }

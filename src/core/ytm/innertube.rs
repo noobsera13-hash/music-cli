@@ -10,6 +10,8 @@ const MAX_RESPONSE: u64 = 8 * 1024 * 1024;
 
 pub fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
+        .proxy(None)
+        .middleware(crate::core::proxy::route)
         .timeout_connect(Some(Duration::from_secs(5)))
         .timeout_global(Some(Duration::from_secs(10)))
         .max_redirects(0)
@@ -301,6 +303,8 @@ pub const PLAYER_USER_AGENT: &str = "com.google.android.apps.youtube.vr.oculus/1
 
 pub fn player_agent() -> ureq::Agent {
     ureq::Agent::config_builder()
+        .proxy(None)
+        .middleware(crate::core::proxy::route)
         .timeout_global(Some(Duration::from_secs(4)))
         .user_agent(PLAYER_USER_AGENT)
         .build()

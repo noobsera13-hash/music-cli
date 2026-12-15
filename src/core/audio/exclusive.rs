@@ -63,9 +63,7 @@ impl ExclusiveOutput {
                         .get_friendlyname()
                         .unwrap_or_else(|_| "WASAPI Exclusive".to_string());
 
-                    let mut audio_client = device
-                        .get_iaudioclient()
-                        .map_err(|e| format!("WASAPI IAudioClient: {e}"))?;
+                    let mut audio_client = device.get_iaudioclient().map_err(exclusive_error)?;
 
                     let candidates = [
                         WaveFormat::new(32, 24, SampleType::Int, 48_000, 2, None),
@@ -77,14 +75,23 @@ impl ExclusiveOutput {
 
                     let mut chosen: Option<WaveFormat> = None;
                     for fmt in candidates {
-                        if let Ok(supported) = audio_client.is_supported_exclusive_with_quirks(&fmt)
-                        {
-                            chosen = Some(supported);
-                            break;
+                        match audio_client.is_supported_exclusive_with_quirks(&fmt) {
+                            Ok(supported) => {
+                                chosen = Some(supported);
+                                break;
+                            }
+                            Err(error)
+                                if matches!(
+                                    exclusive_category(&error),
+                                    "Формат WASAPI Exclusive не поддерживается"
+                                        | "Не удалось открыть WASAPI Exclusive"
+                                ) => {}
+                            Err(error) => return Err(exclusive_error(error)),
                         }
                     }
                     let wave_fmt = chosen.ok_or_else(|| {
-                        "Устройство не поддерживает WASAPI Exclusive (или занято)".to_string()
+                        "Формат WASAPI Exclusive не поддерживается. Нажми O для выбора выхода"
+                            .to_string()
                     })?;
 
                     let sample_rate = wave_fmt.get_samplespersec();
@@ -100,7 +107,7 @@ impl ExclusiveOutput {
                     let mode = StreamMode::EventsExclusive { period_hns: period };
                     audio_client
                         .initialize_client(&wave_fmt, Direction::Render, mode, None)
-                        .map_err(|e| format!("Exclusive занят или недоступен: {e}"))?;
+                        .map_err(exclusive_error)?;
 
                     let h_event = audio_client
                         .set_get_eventhandle()
@@ -113,9 +120,7 @@ impl ExclusiveOutput {
                         .map_err(|e| format!("WASAPI buffer count: {e}"))?
                         as usize;
 
-                    audio_client
-                        .start_stream()
-                        .map_err(|e| format!("WASAPI start_stream: {e}"))?;
+                    audio_client.start_stream().map_err(exclusive_error)?;
 
                     let info = OutputFormatInfo {
                         device_name: dev_name,
@@ -283,6 +288,31 @@ impl Drop for ExclusiveOutput {
     }
 }
 
+fn exclusive_category(error: &wasapi::WasapiError) -> &'static str {
+    match error {
+        wasapi::WasapiError::DeviceNotFound(_) => "Аудиоустройство отключено",
+        wasapi::WasapiError::UnsupportedFormat | wasapi::WasapiError::UnsupportedSubformat(_) => {
+            "Формат WASAPI Exclusive не поддерживается"
+        }
+        wasapi::WasapiError::Windows(error) => match error.code().0 as u32 {
+            0x8889000A => "Режим WASAPI Exclusive занят",
+            0x8889000E => "Режим WASAPI Exclusive запрещён настройками устройства",
+            0x88890004 | 0x88890026 => "Аудиоустройство отключено",
+            0x88890008 => "Формат WASAPI Exclusive не поддерживается",
+            0x80070005 => "Доступ к аудиоустройству запрещён",
+            _ => "Не удалось открыть WASAPI Exclusive",
+        },
+        _ => "Не удалось открыть WASAPI Exclusive",
+    }
+}
+
+fn exclusive_error(error: wasapi::WasapiError) -> String {
+    format!(
+        "{}. Нажми O для выбора выхода · {error}",
+        exclusive_category(&error)
+    )
+}
+
 fn find_wasapi_device(name: Option<&str>) -> Result<wasapi::Device, String> {
     let enumerator = DeviceEnumerator::new().map_err(|e| format!("WASAPI enumerator: {e}"))?;
     if let Some(target) = name {
@@ -295,11 +325,13 @@ fn find_wasapi_device(name: Option<&str>) -> Result<wasapi::Device, String> {
         return (0..count)
             .filter_map(|index| collection.get_device_at_index(index).ok())
             .find(|dev| dev.get_friendlyname().ok().as_deref() == Some(target))
-            .ok_or_else(|| format!("Аудиоустройство «{target}» не найдено"));
+            .ok_or_else(|| {
+                format!("Аудиоустройство «{target}» отключено. Нажми O для выбора выхода")
+            });
     }
     enumerator
         .get_default_device(Direction::Render)
-        .map_err(|e| format!("WASAPI default device: {e}"))
+        .map_err(exclusive_error)
 }
 
 #[inline]

@@ -11,6 +11,7 @@ name=music
 explicit_name=false
 uninstall=false
 purge=false
+no_install=false
 
 die() { printf '%s\n' "$*" >&2; exit 1; }
 
@@ -23,6 +24,7 @@ while [ "$#" -gt 0 ]; do
             shift
             ;;
         --uninstall) uninstall=true ;;
+        --no-install) no_install=true ;;
         --purge-data) purge=true ;;
         *) die "Unknown option: $1" ;;
     esac
@@ -36,6 +38,7 @@ case "$bin_dir" in
     *) bin_dir="$PWD/$bin_dir" ;;
 esac
 if "$purge" && ! "$uninstall"; then die "--purge-data requires --uninstall."; fi
+if "$no_install" && "$uninstall"; then die "--no-install and --uninstall are mutually exclusive."; fi
 
 hash_file() {
     if command -v sha256sum >/dev/null 2>&1; then
@@ -111,7 +114,7 @@ if "$uninstall"; then
     exit 0
 fi
 
-if conflict "$name"; then
+if ! "$no_install" && conflict "$name"; then
     printf 'Command %s already belongs to another installation, alias or function.\n' "$name" >&2
     if "$explicit_name"; then die "Choose a free name with --name (for example music-cli)."; fi
     name=music-cli
@@ -139,8 +142,12 @@ else
     die "curl or wget is required."
 fi
 
-mkdir -p "$bin_dir"
-stage=$(mktemp -d "$bin_dir/.music-cli.XXXXXXXX")
+if "$no_install"; then
+    stage=$(mktemp -d "$PWD/.music-cli.XXXXXXXX")
+else
+    mkdir -p "$bin_dir"
+    stage=$(mktemp -d "$bin_dir/.music-cli.XXXXXXXX")
+fi
 src_tmp=
 cleanup() {
     if [ -n "$src_tmp" ]; then rm -rf -- "$src_tmp"; fi
@@ -173,7 +180,19 @@ release_has_asset() {
     awk -F '"' -v asset="$1" '$2 == "name" && $4 == asset { found = 1 } END { exit !found }' "$stage/release.json"
 }
 
+save_download() {
+    output="$PWD/$asset"
+    [ ! -e "$output" ] && [ ! -L "$output" ] || die "Output already exists: $output"
+    # A hard link publishes a complete file and fails if another process won the name.
+    ln "$stage/player" "$output" || die "Could not save $output."
+    printf 'Binary: %s\nSHA-256: %s\n' "$output" "$(hash_file "$output")"
+}
+
 if [ "$os" = Darwin ] && [ "$has_release_json" -eq 1 ] && ! release_has_asset "$asset"; then
+    xcode-select -p >/dev/null 2>&1 && xcrun --find clang >/dev/null 2>&1 ||
+        die "Xcode Command Line Tools are required to build. Run xcode-select --install and retry."
+    command -v cargo >/dev/null 2>&1 ||
+        die "Rust and Cargo are required to build the macOS binary. Install them with rustup."
     printf '%s has no %s. Building from source (%s).\n' "$tag" "$asset" "$ref"
     src_tmp=$(mktemp -d "${TMPDIR:-/tmp}/music-cli.XXXXXXXX")
     fetch "https://codeload.github.com/$repo/tar.gz/$ref" "$src_tmp/source.tar.gz" ||
@@ -181,7 +200,15 @@ if [ "$os" = Darwin ] && [ "$has_release_json" -eq 1 ] && ! release_has_asset "$
     tar -xzf "$src_tmp/source.tar.gz" -C "$src_tmp" --strip-components 1 ||
         die "Could not extract the source archive."
     [ -f "$src_tmp/scripts/build-macos.sh" ] || die "The source ref does not contain scripts/build-macos.sh."
-    BIN_DIR="$bin_dir" sh "$src_tmp/scripts/build-macos.sh" --name "$name"
+    if "$no_install"; then
+        case "$arch" in arm64) rust_target=aarch64-apple-darwin ;; *) rust_target=x86_64-apple-darwin ;; esac
+        CARGO_TARGET_DIR="$src_tmp/target" sh "$src_tmp/scripts/build-macos.sh" --no-install --target "$rust_target"
+        cp "$src_tmp/target/$rust_target/release/term-player" "$stage/player"
+        chmod 755 "$stage/player"
+        save_download
+    else
+        BIN_DIR="$bin_dir" sh "$src_tmp/scripts/build-macos.sh" --name "$name"
+    fi
     exit 0
 fi
 
@@ -231,9 +258,13 @@ verify_launch() {
 
 if ! verify_launch "$stage/player"; then
     if [ "$os" = Linux ]; then
-        die "The release binary could not launch. Check that the ALSA runtime and a compatible glibc are installed."
+        die "The release binary could not launch. Check glibc and the ALSA runtime (Debian/Ubuntu: libasound2 or libasound2t64; Fedora: alsa-lib)."
     fi
     die "The release binary could not launch on this Mac."
+fi
+if "$no_install"; then
+    save_download
+    exit 0
 fi
 target="$bin_dir/$name"
 # Recheck after network I/O in case the command appeared while downloading.

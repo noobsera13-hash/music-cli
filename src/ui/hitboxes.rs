@@ -29,6 +29,8 @@ pub enum HitAction {
     Tab(SourceTab),
     YmSection(crate::core::ym::model::YmSection),
     ScSection(crate::core::sc::model::ScSection),
+    SpSection(crate::core::spotify::SpSection),
+    VkSection(crate::core::vk::model::VkSection),
     LocalTab(LocalView),
     LocalBreadcrumb(usize),
     PlayFolder,

@@ -11,16 +11,18 @@ pub enum ScSection {
     Search,
     Likes,
     Playlists,
+    Discover,
 }
 
 impl ScSection {
-    pub const ALL: [Self; 3] = [Self::Search, Self::Likes, Self::Playlists];
+    pub const ALL: [Self; 4] = [Self::Search, Self::Likes, Self::Playlists, Self::Discover];
 
     pub fn index(self) -> usize {
         match self {
             Self::Search => 0,
             Self::Likes => 1,
             Self::Playlists => 2,
+            Self::Discover => 3,
         }
     }
 
@@ -29,6 +31,7 @@ impl ScSection {
             Self::Search => "Поиск",
             Self::Likes => "Лайки",
             Self::Playlists => "Коллекции",
+            Self::Discover => "Лента",
         }
     }
 }

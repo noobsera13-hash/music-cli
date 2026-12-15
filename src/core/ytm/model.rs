@@ -234,6 +234,8 @@ pub struct YtmCapabilities {
     pub checking: bool,
     pub helper: bool,
     pub helper_version: Option<String>,
+    pub helper_path: Option<std::path::PathBuf>,
+    pub probe_error: Option<&'static str>,
     pub runtime: Option<String>,
     pub ejs: Option<bool>,
 }

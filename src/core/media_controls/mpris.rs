@@ -305,6 +305,9 @@ fn metadata(state: &Snapshot) -> HashMap<&'static str, Value<'static>> {
     if let Some(duration) = state.duration_ms {
         fields.insert("mpris:length", Value::from(micros(duration)));
     }
+    if let Some(uri) = state.art_file.as_deref().and_then(super::file_uri) {
+        fields.insert("mpris:artUrl", Value::from(uri));
+    }
     fields
 }
 

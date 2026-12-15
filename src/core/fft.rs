@@ -16,6 +16,8 @@ pub struct AnalysisFrame {
     pub bass: f32,
     pub energy: f32,
     pub wave: [(f32, f32); WAVE_POINTS], // (min, max) per column for Braille rendering
+    pub scope: [f32; WAVE_POINTS],
+    pub xy: [(f32, f32); WAVE_POINTS],
 }
 
 impl Default for AnalysisFrame {
@@ -26,6 +28,8 @@ impl Default for AnalysisFrame {
             bass: 0.0,
             energy: 0.0,
             wave: [(0.0, 0.0); WAVE_POINTS],
+            scope: [0.0; WAVE_POINTS],
+            xy: [(0.0, 0.0); WAVE_POINTS],
         }
     }
 }
@@ -107,6 +111,13 @@ impl AudioAnalyzer {
             for w in &mut self.frame.wave {
                 w.0 *= decay;
                 w.1 *= decay;
+            }
+            for s in &mut self.frame.scope {
+                *s *= decay;
+            }
+            for p in &mut self.frame.xy {
+                p.0 *= decay;
+                p.1 *= decay;
             }
             return &self.frame;
         }
@@ -197,6 +208,11 @@ impl AudioAnalyzer {
                 }
             }
             self.frame.wave[c] = (mn.clamp(-1.0, 1.0), mx.clamp(-1.0, 1.0));
+            let mid_idx = (start + c * step + step / 2) % FFT_SIZE;
+            let l = self.ring_l[mid_idx].clamp(-1.0, 1.0);
+            let r = self.ring_r[mid_idx].clamp(-1.0, 1.0);
+            self.frame.scope[c] = ((l + r) * 0.5).clamp(-1.0, 1.0);
+            self.frame.xy[c] = (l, r);
         }
 
         &self.frame

@@ -1,3 +1,4 @@
+pub mod batch;
 mod download_tags;
 pub mod http_source;
 pub mod icy;

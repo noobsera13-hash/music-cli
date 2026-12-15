@@ -8,8 +8,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-pub const MY_WAVE_STATION: &str = "user:onyourwave";
-
 pub enum YmRequest {
     LoadSession,
     StartDeviceAuth {
@@ -26,8 +24,7 @@ pub enum YmRequest {
     },
     LoadWave {
         request_id: RequestId,
-        batch_id: Option<String>,
-        queue_last_track_id: Option<String>,
+        queue: Vec<String>,
         append: bool,
     },
     WaveFeedback {
@@ -35,6 +32,11 @@ pub enum YmRequest {
         event_type: String,
         track_id: Option<String>,
         total_played_seconds: Option<f64>,
+    },
+    SetLiked {
+        request_id: RequestId,
+        item: YmTrackItem,
+        liked: bool,
     },
     LoadLikes {
         request_id: RequestId,
@@ -73,7 +75,13 @@ pub enum YmResponse {
     WaveResults {
         request_id: RequestId,
         append: bool,
-        result: Result<(Vec<YmTrackItem>, Option<String>), String>,
+        result: Result<api::WaveBatch, String>,
+    },
+    LikeChanged {
+        request_id: RequestId,
+        item: YmTrackItem,
+        liked: bool,
+        result: Result<(), String>,
     },
     LikesResults {
         request_id: RequestId,
@@ -108,6 +116,8 @@ pub fn spawn_ym_worker(config_dir: PathBuf) -> (Sender<YmRequest>, Receiver<YmRe
 
 fn run_worker(config_dir: PathBuf, req_rx: Receiver<YmRequest>, res_tx: Sender<YmResponse>) {
     let agent = api::agent();
+    let mut rotor = api::Rotor::default();
+    let mut rotor_token = None;
     let store = YmSecretStore::new(&config_dir);
     let mut token: Option<String> = None;
     let mut account: Option<YmAccountInfo> = None;
@@ -216,6 +226,8 @@ fn run_worker(config_dir: PathBuf, req_rx: Receiver<YmRequest>, res_tx: Sender<Y
                 }
                 token = None;
                 account = None;
+                rotor = api::Rotor::default();
+                rotor_token = None;
                 let _ = store.clear();
                 let _ = res_tx.send(YmResponse::SignedOut);
             }
@@ -226,19 +238,16 @@ fn run_worker(config_dir: PathBuf, req_rx: Receiver<YmRequest>, res_tx: Sender<Y
             }
             YmRequest::LoadWave {
                 request_id,
-                batch_id,
-                queue_last_track_id,
+                queue,
                 append,
             } => {
                 sync_token_from_store(&store, &mut token, &mut account);
+                if rotor_token != token {
+                    rotor = api::Rotor::default();
+                    rotor_token.clone_from(&token);
+                }
                 let result = match token.as_deref() {
-                    Some(tok) => api::fetch_wave_tracks(
-                        &agent,
-                        MY_WAVE_STATION,
-                        batch_id.as_deref(),
-                        queue_last_track_id.as_deref(),
-                        tok,
-                    ),
+                    Some(tok) => rotor.load(&agent, tok, &queue, append),
                     None => Err("Для «Моей волны» войди в Яндекс Музыку (L)".into()),
                 };
                 let _ = res_tx.send(YmResponse::WaveResults {
@@ -254,17 +263,32 @@ fn run_worker(config_dir: PathBuf, req_rx: Receiver<YmRequest>, res_tx: Sender<Y
                 total_played_seconds,
             } => {
                 sync_token_from_store(&store, &mut token, &mut account);
-                if let Some(tok) = token.as_deref() {
-                    api::send_wave_feedback(
+                if let Some(tok) = token.as_deref().filter(|_| token == rotor_token) {
+                    rotor.feedback(
                         &agent,
-                        MY_WAVE_STATION,
+                        tok,
                         batch_id.as_deref(),
                         &event_type,
                         track_id.as_deref(),
                         total_played_seconds,
-                        tok,
                     );
                 }
+            }
+            YmRequest::SetLiked {
+                request_id,
+                item,
+                liked,
+            } => {
+                sync_token_from_store(&store, &mut token, &mut account);
+                let result = ensure_uid(&agent, &store, &mut token, &mut account).and_then(
+                    |(uid, token)| api::set_track_liked(&agent, uid, &token, &item.api_id(), liked),
+                );
+                let _ = res_tx.send(YmResponse::LikeChanged {
+                    request_id,
+                    item,
+                    liked,
+                    result,
+                });
             }
             YmRequest::LoadLikes { request_id } => {
                 sync_token_from_store(&store, &mut token, &mut account);
