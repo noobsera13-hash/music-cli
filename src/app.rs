@@ -1,4 +1,5 @@
 mod background;
+mod browser;
 pub mod local;
 pub mod playlists;
 pub mod sc;

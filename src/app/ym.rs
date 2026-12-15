@@ -602,7 +602,7 @@ impl App {
         };
         match action {
             Action::OpenUrl(url, user_code) => {
-                if open_browser_url(&url) {
+                if super::browser::open(&url) {
                     self.set_status(format!(
                         "Открыл браузер: введи код {user_code} и подтверди вход"
                     ));
@@ -909,30 +909,6 @@ impl App {
                 }
             }
         }
-    }
-}
-
-fn open_browser_url(url: &str) -> bool {
-    if !(url.starts_with("https://") || url.starts_with("http://")) {
-        return false;
-    }
-    #[cfg(windows)]
-    {
-        std::process::Command::new("cmd")
-            .args(["/C", "start", "", url])
-            .spawn()
-            .is_ok()
-    }
-    #[cfg(target_os = "macos")]
-    {
-        std::process::Command::new("open").arg(url).spawn().is_ok()
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        std::process::Command::new("xdg-open")
-            .arg(url)
-            .spawn()
-            .is_ok()
     }
 }
 

@@ -131,7 +131,7 @@ impl App {
         if self.vk.account.is_some() {
             self.vk.auth_dialog = Some(VkAuthDialog::AccountMenu);
         } else {
-            let _ = open_browser_url(OAUTH_SIGN_IN_URL);
+            let _ = super::browser::open(OAUTH_SIGN_IN_URL);
             self.vk.auth_dialog = Some(VkAuthDialog::TokenInput {
                 input: TextField::default(),
                 status: "Открой ссылку в браузере, войди и вставь URL из адресной строки (blank.html#access_token=...) или сам токен."
@@ -476,25 +476,5 @@ impl App {
             }
         }
         changed
-    }
-}
-
-fn open_browser_url(url: &str) -> std::io::Result<()> {
-    #[cfg(windows)]
-    {
-        std::process::Command::new("cmd")
-            .args(["/C", "start", "", url])
-            .spawn()?;
-        Ok(())
-    }
-    #[cfg(target_os = "macos")]
-    {
-        std::process::Command::new("open").arg(url).spawn()?;
-        Ok(())
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        std::process::Command::new("xdg-open").arg(url).spawn()?;
-        Ok(())
     }
 }
