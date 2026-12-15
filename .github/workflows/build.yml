@@ -17,24 +17,29 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install ALSA development libraries
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
-      - name: Check Termux build script syntax
-        run: sh -n scripts/build-termux.sh
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config dpkg-dev
+      - name: Check shell build scripts syntax
+        run: |
+          sh -n scripts/build-termux.sh
+          sh -n scripts/build-deb.sh
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Run tests
         run: cargo test --locked
       - name: Build release binary
         run: cargo build --release --locked
-      - name: Prepare artifact
+      - name: Prepare artifacts
         run: |
           mkdir -p release-assets
           cp target/release/term-player release-assets/music-linux-x86_64
           chmod +x release-assets/music-linux-x86_64
+          sh scripts/build-deb.sh release-assets
       - uses: actions/upload-artifact@v4
         with:
           name: music-linux-x86_64
-          path: release-assets/music-linux-x86_64
+          path: |
+            release-assets/music-linux-x86_64
+            release-assets/music-cli_*_amd64.deb
 
   build-windows-x64:
     name: Windows (x86_64)
@@ -197,13 +202,14 @@ jobs:
           merge-multiple: true
       - name: Generate release checksums
         working-directory: artifacts
-        run: sha256sum music.exe music-windows-x86.exe music-linux-x86_64 music-macos-arm64 music-macos-x86_64 music-cli-android.apk music-cli-*-x86_64.pkg.tar.zst > SHA256SUMS
+        run: sha256sum music.exe music-windows-x86.exe music-linux-x86_64 music-cli_*_amd64.deb music-macos-arm64 music-macos-x86_64 music-cli-android.apk music-cli-*-x86_64.pkg.tar.zst > SHA256SUMS
       - name: Create Release
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
           files: |
             artifacts/music-linux-x86_64
+            artifacts/music-cli_*_amd64.deb
             artifacts/music.exe
             artifacts/music-windows-x86.exe
             artifacts/music-macos-arm64

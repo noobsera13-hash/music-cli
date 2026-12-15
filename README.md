@@ -31,7 +31,7 @@
 
 <p align="center">
   <b>Быстрый портативный Hi-Res аудиоплеер для терминала на Rust</b> (<code>ratatui</code>, <code>symphonia</code>, <code>cpal</code>, <code>rustfft</code>)<br/>
-  Локальный lossless, YouTube Music, Яндекс Музыка, SoundCloud, интернет-радио, караоке, 5-полосный EQ и отдельное приложение для Android.
+  Локальный lossless, YouTube Music, Яндекс Музыка, SoundCloud, Spotify Premium, VK Музыка, интернет-радио, караоке, 5-полосный EQ, кассета/осциллограф и нативное приложение для Android.
 </p>
 
 <p align="center">
@@ -70,28 +70,30 @@
       • <b>macOS:</b> нативный CoreAudio и автовосстановление при отключении ЦАП
     </td>
     <td width="50%" valign="top">
-      <h3>🎨 Обложки, FFT и Zen-караоке</h3>
+      <h3>🎨 Обложки, кассета, FFT и Zen-караоке</h3>
       • Режимы обложек: <code>ASCII</code>, <code>Pixel</code> (<code>▀</code>) и <code>HD</code> (Kitty / Sixel / iTerm2)<br/>
-      • Анимации: <code>диск</code>, <code>3d ось</code>, <code>статика</code> (<code>V</code>), сборка частицами<br/>
-      • Живой <b>FFT-визуализатор</b> вокруг обложки или столбиками (<code>E</code>)<br/>
-      • <b>Караоке</b> с подсветкой активного слова (<code>.lrc</code>, теги, <code>lrclib.net</code>, прикрепление <code>T</code>)
+      • Анимации: <code>диск</code>, <code>3d ось</code>, <code>статика</code>, <code>кассета</code> (<code>V</code>), сборка частицами<br/>
+      • Визуализаторы (<code>E</code>): столбики, вокруг обложки, <b>осциллограф</b>, <b>векторскоп</b>, <b>кольцо</b><br/>
+      • <b>Караоке</b> с подсветкой (<code>.lrc</code>, теги, <code>lrclib.net</code>, прикрепление <code>T</code>) и передача обложек в <b>Windows SMTC</b> и <b>Linux MPRIS</b>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <h3>🌐 5 источников музыки</h3>
-      • <b>[1] Локальная библиотека:</b> все треки (<code>F1</code>), папки-плейлисты (<code>F4</code>), мгновенная индексация<br/>
-      • <b>[2] YouTube Music:</b> каталог, «Моя волна», стрим с перемоткой, скачивание с тегами и обложкой (<code>D</code>)<br/>
+      <h3>🌐 7 источников музыки</h3>
+      • <b>[1] Локальная библиотека:</b> все треки (<code>F1</code>), папки-плейлисты (<code>F4</code>), авто-отслеживание изменений<br/>
+      • <b>[2] YouTube Music:</b> каталог, «Моя волна», cookies/OAuth, предзагрузка, скачивание с тегами (<code>D</code>/<code>Shift+D</code>)<br/>
       • <b>[3] Интернет-радио:</b> 21+ станция (Radio Paradise FLAC, SomaFM, Nightride FM) + <code>radio-browser.info</code><br/>
-      • <b>[4] Яндекс Музыка:</b> поиск, «Моя волна», лайки, плейлисты (<code>L</code>)<br/>
-      • <b>[5] SoundCloud:</b> поиск, стриминг, лайки и плейлисты (<code>L</code>)
+      • <b>[4] Яндекс Музыка:</b> поиск, «Моя волна» с автопополнением, фильтр лайков (музыка/подкасты), плейлисты (<code>L</code>, <code>B</code>)<br/>
+      • <b>[5] SoundCloud:</b> поиск, лента Discover (<code>F4</code>/<code>F6</code>), лайки, плейлисты и управляемый кэш (<code>L</code>)<br/>
+      • <b>[6] Spotify Premium:</b> Ogg Vorbis 320 kbps через <code>librespot</code>, любимые, плейлисты, альбомы, поиск (<code>L</code>)<br/>
+      • <b>[7] VK Музыка:</b> моя музыка, плейлисты, рекомендации, поиск, добавление (<code>L</code>, <code>B</code>)
     </td>
     <td width="50%" valign="top">
-      <h3>🎛️ EQ, фон, плейлисты и Discord</h3>
-      • <b>5-полосный эквалайзер</b> в реальном времени с пресетами (Flat, Bass Boost, Vocal, Rock, Electronic, Acoustic, Custom)<br/>
-      • <b>Фоновое управление:</b> Windows SMTC + глобальные хоткеи + трей (<code>F8</code>), Linux MPRIS2<br/>
-      • <b>Импорт плейлистов (<code>F7</code>):</b> ссылки Spotify, <code>.m3u/.m3u8</code>, <code>.csv</code> Exportify, <code>.txt</code>, <code>.json</code><br/>
-      • <b>Discord Rich Presence</b> в настройках (<code>O</code>) без сторонних библиотек
+      <h3>🎛️ DSP, импорт, фон и Discord</h3>
+      • <b>5-полосный EQ</b>, <b>скорость</b> (<code>&lt;</code>/<code>&gt;</code>/<code>0</code>), <b>нормализация громкости</b> и <b>плавный переход</b> (авто-байпас в Exclusive)<br/>
+      • <b>Фоновое управление:</b> Windows SMTC с обложкой + хоткеи + трей (<code>F8</code>), Linux MPRIS2 (<code>mpris:artUrl</code>)<br/>
+      • <b>Импорт плейлистов (<code>F7</code>):</b> ссылки <b>Spotify, Deezer, Apple Music</b>, <code>.m3u/.m3u8</code>, <code>.csv</code>, <code>.txt</code>, <code>.json</code> + фильтры, копирование пропусков и пакетная загрузка (<code>D</code>)<br/>
+      • <b>Единый прокси</b> (<code>HTTP_PROXY</code> / <code>O</code>), диагностика терминала с копированием и <b>Discord RPC</b>
     </td>
   </tr>
 </table>
@@ -108,7 +110,8 @@
 | **Windows x64** | [PowerShell-установщик](#windows-powershell) | `music.exe` |
 | **Windows x86 (32 бита)** | [Тот же установщик PowerShell](#windows-powershell) | `music-windows-x86.exe` |
 | **Arch Linux / Manjaro / EndeavourOS** | [Готовый пакет `pacman -U`](#arch-linux-manjaro-и-endeavouros-x86_64) | `music-cli-<версия>-1-x86_64.pkg.tar.zst` |
-| **Ubuntu / Debian / Fedora / Linux x64** | [Скрипт `install.sh`](#ubuntu-debian-fedora-и-другие-linux-x86_64) | `music-linux-x86_64` |
+| **Debian / Ubuntu (`.deb`)** | `sudo apt install ./music-cli_*_amd64.deb` | `music-cli_<версия>_amd64.deb` |
+| **Fedora / другие Linux x64** | [Скрипт `install.sh`](#ubuntu-debian-fedora-и-другие-linux-x86_64) | `music-linux-x86_64` |
 | **Linux ARM64 и др.** | [Сборка из исходников](#сборка-из-исходников) | Исходники |
 | **macOS (Apple Silicon & Intel)** | [Скрипт `install.sh`](#macos-apple-silicon-и-intel) | `music-macos-arm64`, `music-macos-x86_64` |
 | **Android 8.0+** | [Нативное приложение (Compose + Media3)](#android) | `music-cli-android.apk` |
@@ -157,7 +160,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -CommandName m
 curl -fsSL https://raw.githubusercontent.com/noobsera13-hash/music-cli/main/install.sh | sh
 ```
 
-Скачивает готовый `music-linux-x86_64` и сверяет SHA-256 по `SHA256SUMS`. Нужны совместимая glibc и ALSA (`libasound2` / `libasound2t64` в Debian/Ubuntu, `alsa-lib` в Fedora). Для другого имени команды передай `sh -s -- --name music-cli`.
+Скачивает готовый `music-linux-x86_64` и сверяет SHA-256 по `SHA256SUMS`. Нужны совместимая glibc и ALSA (`libasound2` / `libasound2t64` в Debian/Ubuntu, `alsa-lib` в Fedora). Для скачивания бинарника в текущую папку передай `sh -s -- --no-install`. Для другого имени команды передай `sh -s -- --name music-cli`.
 
 ### Arch Linux, Manjaro и EndeavourOS (x86_64)
 
@@ -182,11 +185,12 @@ curl -fsSL https://raw.githubusercontent.com/noobsera13-hash/music-cli/main/inst
 
 ## Android
 
-Для **Android 8.0+** доступно отдельное нативное приложение на **Kotlin + Jetpack Compose + AndroidX Media3 (ExoPlayer)** в фирменном терминальном стиле `music-cli`:
+Для **Android 8.0+** доступно нативное приложение **v0.5.0** на **Kotlin + Jetpack Compose + AndroidX Media3 (ExoPlayer)** (`com.musiccli.android`) в фирменном терминальном стиле:
 
-- Локальная медиатека (FLAC, MP3 и др. через MediaStore) с поиском, фильтром по папкам и обложками
-- Поиск по каталогу YouTube Music, очередь, повтор, перемешивание и перемотка
-- Фоновое воспроизведение (`MediaSessionService`), уведомление и управление с экрана блокировки
+- **Источники:** локальная медиатека (FLAC/MP3/Opus/WebM), **YouTube Music** (с входом в аккаунт, гостевым режимом и понятной диагностикой ошибок), **Яндекс Музыка** (поиск, лайки, плейлисты, «Моя волна»), **VK Музыка** (моя музыка, плейлисты, рекомендации, поиск) и **интернет-радио**
+- **Импорт плейлистов:** YouTube, Spotify, Яндекс, Deezer, Apple Music и CSV/текст
+- **Плеер:** бейдж и карточка **«О файле»** (кодек, битрейт, частота, разрядность), синхронные тексты **LRCLIB / `.lrc`** + Zen-режим, визуализаторы и ретро-темы (**HD / ASCII / Pixel / Кассета / Спектр / Плазма**), таймер сна, выбор обложки, очередь и сохранение офлайн
+- **Безопасность и фон:** шифрование токенов через **Android Keystore (AES-GCM)**, `allowBackup="false"`, Audio Focus / Ducking / Noisy и управление с экрана блокировки
 
 Скачай `music-cli-android.apk` и `SHA256SUMS` из [GitHub Releases](https://github.com/noobsera13-hash/music-cli/releases/latest). Подробности о сборке и разрешениях — в [android/README.md](android/README.md).
 
@@ -212,12 +216,14 @@ music "D:\Music"     # Windows — открыть конкретную папк�
 | `←` / `→` | Перемотка −10с / +10с |
 | `N` / `P` | Следующий / Предыдущий трек |
 | `Tab` / `F` | Вид плеера: Split → Обложка + караоке → Обложка \| текст → Чистая обложка · `Esc` назад |
-| `V` / `G` / `E` | Режим обложки (`диск` / `3d ось` / `статика`) · `ASCII → Pixel → HD` · FFT-визуализатор |
+| `V` / `G` / `E` | Режим обложки (`диск` / `3d ось` / `статика` / `кассета`) · `ASCII → Pixel → HD` · Визуализатор (`Столбики` / `Вокруг` / `Осциллограф` / `Векторскоп` / `Кольцо` / `Выкл`) |
+| `<` / `>` / `0` | Скорость воспроизведения −0.1x / +0.1x / сброс 1.0x |
 | `H` / `Р` | Показать или скрыть руки в Zen-режиме |
-| `1`–`5` | Локальные / YouTube Music / Радио / Яндекс Музыка / SoundCloud |
+| `1`–`7` | Локальные / YouTube Music / Радио / Яндекс Музыка / SoundCloud / Spotify / VK Музыка |
+| `F9` / `Shift+F9` | Сохранить потоковый трек в плейлист (без скачивания) / Добавить в очередь |
 | `/` · `S` · `Z` / `R` | Поиск · Сортировка (`Shift+S` — обратная) · Перемешать (`⇄`) / Повтор (`↻`) |
-| `D` / `B` / `L` | Скачать трек с тегами (YTM) · Избранное радио · Вход в аккаунт (Яндекс / SoundCloud) |
-| `O` | Настройки: папка (`C`), ЦАП, WASAPI (`M`), эквалайзер, фоновое управление, Discord RPC |
+| `D` / `B` / `L` | Скачать трек с тегами (`Shift+D` обновить теги/обложку) · Лайк (ЯМ/VK) / Избранное радио · Вход в аккаунт |
+| `O` | Настройки: папка (`C`), ЦАП (`R` обновить), WASAPI (`M`), EQ, скорость/нормализация/кроссфейд, прокси, кэш, диагностика, Discord RPC |
 | `F7` / `F8` / `T` | Импорт плейлистов · Трей Windows · Прикрепить локальный текст (`.lrc` / `.txt`) |
 | `?` / `Q` | Справка / Выход |
 
@@ -259,7 +265,8 @@ music "D:\Music"     # Windows — открыть конкретную папк�
 
 - `music --cache-info` — пути и размеры настроек, индекса, кэша текстов и скачанных треков.
 - `music --clear-cache` — очистка индекса библиотеки и кэша текстов (перед очисткой закрой другие копии плеера).
-- **Удаление Windows:** `powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall` (добавь `-PurgeData` для удаления настроек и кэша).
+- **Обновление из скачанного EXE.** Запусти `.\install.ps1 -LocalExe "C:\Downloads\music.exe"`. Для сверки с SHA-256 релиза добавь `-Sha256 <хеш>`.
+- **Удаление Windows.** `.\install.ps1 -Uninstall` удаляет установленную команду и сохраняет данные. `.\install.ps1 -Uninstall -PurgeData` также удаляет настройки, сессии, кэш и импортированные плейлисты.
 - **Удаление Linux / macOS:** `sh install.sh --uninstall` (добавь `--purge-data` для очистки данных).
 - **Удаление Arch:** `sudo pacman -Rns music-cli`.
 
@@ -272,7 +279,7 @@ music "D:\Music"     # Windows — открыть конкретную папк�
 
 **Linux (ARM64 и другие архитектуры):**
 Нужны Rust (`cargo`), C-компилятор, `pkg-config` и заголовки ALSA:
-- Debian / Ubuntu: `sudo apt install libasound2-dev pkg-config`
+- Debian / Ubuntu: `sudo apt install libasound2-dev pkg-config`. Для нативного пакета установи `dpkg-dev` и запусти `sh scripts/build-deb.sh`. Пакет появится в `target/deb/`.
 - Fedora: `sudo dnf install alsa-lib-devel pkgconf-pkg-config`
 - Arch: `sudo pacman -S alsa-lib pkgconf`
 
@@ -296,11 +303,18 @@ xcode-select --install
 
 ---
 
-## Участники
+## Участники и форки сообщества
 
-- [@obezglavlen](https://github.com/obezglavlen) — первая версия поддержки macOS ([PR #12](https://github.com/noobsera13-hash/music-cli/pull/12))
-- [@mijock](https://github.com/mijock) — исправление HTTP 403 при старте нового потока YouTube Music ([PR #15](https://github.com/noobsera13-hash/music-cli/pull/15))
-- [@vrtxm](https://github.com/vrtxm) и [@scitchy](https://github.com/scitchy) — идеи и пользовательские форки для Яндекс Музыки и SoundCloud
+- [@Semy0nBu](https://github.com/Semy0nBu) — исправления YouTube cookies, yt-dlp, ICY-радио, кликабельных вкладок, предзагрузки и фильтров F7 ([PR #21](https://github.com/noobsera13-hash/music-cli/pull/21))
+- [@voksed](https://github.com/voksed) ([Prime CD](https://github.com/voksed/prime-cd-music-player)) — протоколы VK Музыки и Яндекс Музыки, мобильные тексты, визуализаторы и импорт плейлистов
+- [@pacchetto](https://github.com/pacchetto) ([music-cli-lite](https://github.com/pacchetto/music-cli-lite)) — интеграция Spotify Premium через `librespot`
+- [@sa1f3r](https://github.com/sa1f3r) ([my-music-cli](https://github.com/sa1f3r/my-music-cli)) — Braille-осциллограф, векторскоп, кольцо и идеи по скорости/фокусу Android
+- [@tarilka0gg](https://github.com/tarilka0gg) ([mcli](https://github.com/tarilka0gg/mcli)) — передача обложек в MPRIS (`mpris:artUrl`) и оптимизации
+- [@Pe4enka41](https://github.com/Pe4enka41), [@ivluk4](https://github.com/ivluk4), [@sujoke](https://github.com/sujoke), [@kopop2000](https://github.com/kopop2000), [@uncelsem](https://github.com/uncelsem) — наблюдатель библиотеки, Discover SoundCloud, нормализация, диагностика yt-dlp и упаковка
+- [@obezglavlen](https://github.com/obezglavlen) — поддержка macOS ([PR #12](https://github.com/noobsera13-hash/music-cli/pull/12))
+- [@mijock](https://github.com/mijock) — обработка HTTP 403 при старте YouTube-потока ([PR #15](https://github.com/noobsera13-hash/music-cli/pull/15))
+- [@vrtxm](https://github.com/vrtxm) и [@scitchy](https://github.com/scitchy) — форки Яндекс Музыки и SoundCloud (Rotor, кэш, лента)
+- [@xwemi1136-netizen](https://github.com/xwemi1136-netizen) — профиль быстрой сборки для Termux без LTO
 - [@Namilsk](https://github.com/Namilsk) — помощь с пакетом Arch Linux ([PR #1](https://github.com/noobsera13-hash/music-cli/pull/1))
 
 Спасибо всем участникам и сообществу Telegram за тестирование, багрепорты и идеи для новых платформ!
