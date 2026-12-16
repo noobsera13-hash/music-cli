@@ -17,6 +17,9 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::Ordering;
 
+/// The `z` steps of the cover's mini ASCII: times finer than the terminal grid.
+pub const ART_SCALES: [f32; 5] = [1.0, 1.5, 2.0, 3.0, 5.0];
+
 #[derive(Clone, PartialEq, Serialize)]
 pub struct AppConfig {
     pub version: u32,
@@ -38,6 +41,8 @@ pub struct AppConfig {
     pub ytm_player_view: bool,
     pub zen_hands: bool,
     pub transition_particles: bool,
+    /// Mini ASCII cover this many times finer than the terminal grid (`z`).
+    pub art_scale: f32,
     pub proxy_url: Option<String>,
     pub import_download_dir: Option<PathBuf>,
     pub sc_cache_limit_mb: u64,
@@ -121,6 +126,7 @@ impl<'de> Deserialize<'de> for AppConfig {
             ytm_player_view,
             zen_hands,
             transition_particles,
+            art_scale,
             proxy_url,
             import_download_dir,
             sc_cache_limit_mb,
@@ -147,6 +153,9 @@ impl<'de> Deserialize<'de> for AppConfig {
                     *saved = view;
                 }
             }
+        }
+        if !ART_SCALES.contains(&config.art_scale) {
+            config.art_scale = 1.0;
         }
         config.extra = fields;
         if config.zen_layout == ZenLayout::Towers {
@@ -179,6 +188,7 @@ impl Default for AppConfig {
             ytm_player_view: false,
             zen_hands: false,
             transition_particles: true,
+            art_scale: 1.0,
             proxy_url: None,
             import_download_dir: None,
             sc_cache_limit_mb: 512,
@@ -357,6 +367,7 @@ fn merge_config_changes(saved: &mut AppConfig, previous: &AppConfig, current: &A
         transition_particles,
         favorite_stations,
         ytm_save_session,
+        art_scale,
         auto_save_played,
         equalizer.enabled,
         equalizer.preset,

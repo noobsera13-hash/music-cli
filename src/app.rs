@@ -856,6 +856,53 @@ impl App {
         self.terminal_compatibility || self.config.compatibility_mode
     }
 
+    /// The palette the cover is drawn with: above 1x (`z`) the layered
+    /// styles become mini ASCII alone on a finer grid, with no text over it.
+    pub fn cover_palette(&self) -> crate::core::types::GlyphPalette {
+        let palette = self.graphics.caps().effective(self.requested_palette());
+        if palette.under_layer().is_some() && self.config.art_scale > 1.01 {
+            crate::core::types::GlyphPalette::Mini
+        } else {
+            palette
+        }
+    }
+
+    /// The image under the cover's text, if the palette has one.
+    pub fn cover_layer(&self) -> Option<crate::core::types::ArtLayer> {
+        let layer = self.graphics.caps().effective(self.requested_palette()).under_layer()?;
+        Some(if self.config.art_scale > 1.01 {
+            crate::core::types::ArtLayer::Fine((self.config.art_scale * 100.0).round() as u16)
+        } else {
+            layer
+        })
+    }
+
+    /// `z`: the cover's mini ASCII 1x / 1.5x / 2x / 3x / 5x finer.
+    pub fn cycle_art_scale(&mut self) {
+        let steps = crate::config::ART_SCALES;
+        let i = steps
+            .iter()
+            .position(|s| (*s - self.config.art_scale).abs() < 0.01)
+            .map_or(0, |i| (i + 1) % steps.len());
+        self.config.art_scale = steps[i];
+        self.graphics.invalidate();
+        self.persist_config();
+        let layered = self
+            .graphics
+            .caps()
+            .effective(self.requested_palette())
+            .under_layer()
+            .is_some();
+        self.set_status(if layered {
+            format!("ASCII size: {}x finer", self.config.art_scale)
+        } else {
+            format!(
+                "ASCII size: {}x finer (shows with the ascii+mini and mini styles, g)",
+                self.config.art_scale
+            )
+        });
+    }
+
     pub fn requested_palette(&self) -> crate::core::types::GlyphPalette {
         if self.compatibility_mode() {
             crate::core::types::GlyphPalette::Ascii
