@@ -376,7 +376,7 @@ impl App {
         } else {
             self.sc.auth_dialog = Some(ScAuthDialog::TokenInput {
                 input: TextField::default(),
-                status: "Вставь значение cookie oauth_token из soundcloud.com и нажми Enter".into(),
+                status: "Вставь oauth_token и oauth_refresh_token (cookies soundcloud.com) через пробел и нажми Enter".into(),
             });
         }
     }

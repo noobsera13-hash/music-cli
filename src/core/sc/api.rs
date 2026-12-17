@@ -1,4 +1,6 @@
 use super::model::{ScPlaylist, ScTrackItem, ScUser};
+use super::secrets::ScSecretStore;
+use super::session;
 use regex::Regex;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -45,6 +47,8 @@ pub struct ScApi {
     user_id: Option<String>,
     pub(super) cache_dir: PathBuf,
     pub(super) cache_limit: u64,
+    /// Where the login lives, so an expiring token can be renewed.
+    store: Option<ScSecretStore>,
 }
 
 impl ScApi {
@@ -53,6 +57,7 @@ impl ScApi {
         let mut other = Self::new(self.cache_dir.clone(), self.token.clone());
         other.user_id = self.user_id.clone();
         other.client_id = self.client_id.clone();
+        other.store = self.store.clone();
         other
     }
 
@@ -74,6 +79,7 @@ impl ScApi {
             user_id: None,
             cache_dir,
             cache_limit: 512 * 1024 * 1024,
+            store: None,
         }
     }
 
@@ -82,6 +88,21 @@ impl ScApi {
             .map(|t| t.trim().trim_start_matches("OAuth ").trim().to_string())
             .filter(|t| !t.is_empty());
         self.user_id = user_id;
+    }
+
+    /// Renew the login through this store when the token expires.
+    pub fn set_store(&mut self, store: ScSecretStore) {
+        self.store = Some(store);
+    }
+
+    /// Swap an expiring (or refused, with `force`) token for a fresh one.
+    fn renew(&mut self, force: bool) -> Result<(), String> {
+        let (Some(store), Some(token)) = (&self.store, &self.token) else {
+            return Err(session::EXPIRED.into());
+        };
+        let renewed = session::refresh(store, &self.agent, token, force)?;
+        self.token = Some(normalize_token(&renewed.token)).filter(|t| !t.is_empty());
+        Ok(())
     }
 
     fn shared_slot() -> &'static Mutex<Option<String>> {
@@ -178,7 +199,11 @@ impl ScApi {
         params: &[(&str, &str)],
         auth: bool,
     ) -> Result<Value, String> {
-        for attempt in 0..2 {
+        if auth && self.token.as_deref().is_some_and(session::needs_refresh) {
+            self.renew(false)?;
+        }
+        let mut renewed = false;
+        for attempt in 0..3 {
             let client_id = self.ensure_client_id()?;
             let url = if path_or_url.starts_with("http://") || path_or_url.starts_with("https://") {
                 with_client_id(path_or_url, &client_id)?
@@ -191,6 +216,11 @@ impl ScApi {
             let (status, body) = self.get_bytes(&url, auth, MAX_JSON)?;
             if (status == 401 || status == 403) && attempt == 0 && !auth {
                 self.invalidate_client_id();
+                continue;
+            }
+            if status == 401 && auth && !renewed && self.store.is_some() && self.token.as_deref().and_then(session::jwt_claims).is_some() {
+                renewed = true;
+                self.renew(true)?;
                 continue;
             }
             if !(200..300).contains(&status) {
@@ -936,6 +966,34 @@ fn discover_page(value: &Value) -> DiscoverPage {
         .filter(|url| trusted_api(url))
         .map(str::to_owned);
     (tracks, next)
+}
+
+/// Trims the token and strips a leading `OAuth ` (a leading `Bearer ` is kept
+/// so the auth scheme survives storage).
+/// Accepts whatever the user copied: the bare value, `OAuth <v>`, `Bearer <v>`,
+/// an `Authorization:` header, `oauth_token=<v>`, a whole cookie header, a
+/// copied DevTools cookie row, with or without quotes.
+fn normalize_token(raw: &str) -> String {
+    const SEP: &[char] = &['=', ':', ' ', '\t', '"', '\''];
+    let mut text = raw.trim();
+    if let Some(pos) = text.to_ascii_lowercase().find("oauth_token") {
+        let rest = text[pos + "oauth_token".len()..].trim_start_matches(SEP);
+        let end = rest
+            .find(|c: char| c.is_whitespace() || matches!(c, ';' | ',' | '"' | '\''))
+            .unwrap_or(rest.len());
+        return rest[..end].to_string();
+    }
+    if text.len() >= 14 && text[..14].eq_ignore_ascii_case("authorization:") {
+        text = text[14..].trim();
+    }
+    text = text.trim_matches(|c| c == '"' || c == '\'').trim();
+    if text.len() > 6 && text[..6].eq_ignore_ascii_case("oauth ") {
+        text = text[6..].trim();
+    }
+    if text.len() > 7 && text[..7].eq_ignore_ascii_case("bearer ") {
+        return format!("Bearer {}", text[7..].trim().trim_matches(|c| c == '"' || c == '\''));
+    }
+    text.trim_matches(|c| c == '"' || c == '\'').to_string()
 }
 
 fn sc_http_error(status: u16) -> String {
