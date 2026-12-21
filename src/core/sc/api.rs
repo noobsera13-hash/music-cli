@@ -49,6 +49,9 @@ pub struct ScApi {
     pub(super) cache_limit: u64,
     /// Where the login lives, so an expiring token can be renewed.
     store: Option<ScSecretStore>,
+    /// SoundCloud's API and token addresses; tests point them at a fake server.
+    pub(super) api_base: String,
+    pub(super) token_url: String,
 }
 
 impl ScApi {
@@ -58,6 +61,8 @@ impl ScApi {
         other.user_id = self.user_id.clone();
         other.client_id = self.client_id.clone();
         other.store = self.store.clone();
+        other.api_base = self.api_base.clone();
+        other.token_url = self.token_url.clone();
         other
     }
 
@@ -72,21 +77,37 @@ impl ScApi {
             .new_agent();
         Self {
             agent,
-            token: token
-                .map(|t| t.trim().trim_start_matches("OAuth ").trim().to_string())
-                .filter(|t| !t.is_empty()),
+            token: token.map(|t| normalize_token(&t)).filter(|t| !t.is_empty()),
             client_id: None,
             user_id: None,
             cache_dir,
             cache_limit: 512 * 1024 * 1024,
             store: None,
+            api_base: API.into(),
+            token_url: session::TOKEN_URL.into(),
         }
     }
 
+    /// The same servers and client id, without a login or a store: to try a
+    /// pasted token without the stored login standing in for it.
+    pub(super) fn probe(&self) -> Self {
+        let mut other = self.fork();
+        other.set_token(None, None);
+        other.store = None;
+        other
+    }
+
+    /// Trades a refresh token for a new pair (the old one is then spent).
+    pub(super) fn exchange(
+        &self,
+        access: &str,
+        refresh_token: &str,
+    ) -> Result<(String, Option<String>), String> {
+        session::exchange(&self.agent, &self.token_url, access, refresh_token)
+    }
+
     pub fn set_token(&mut self, token: Option<String>, user_id: Option<String>) {
-        self.token = token
-            .map(|t| t.trim().trim_start_matches("OAuth ").trim().to_string())
-            .filter(|t| !t.is_empty());
+        self.token = token.map(|t| normalize_token(&t)).filter(|t| !t.is_empty());
         self.user_id = user_id;
     }
 
@@ -100,7 +121,7 @@ impl ScApi {
         let (Some(store), Some(token)) = (&self.store, &self.token) else {
             return Err(session::EXPIRED.into());
         };
-        let renewed = session::refresh(store, &self.agent, token, force)?;
+        let renewed = session::refresh(store, &self.agent, &self.token_url, token, force)?;
         self.token = Some(normalize_token(&renewed.token)).filter(|t| !t.is_empty());
         Ok(())
     }
@@ -123,6 +144,16 @@ impl ScApi {
         if let Ok(mut slot) = Self::shared_slot().lock() {
             *slot = None;
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_client_id(&mut self, id: &str) {
+        self.client_id = Some(id.into());
+    }
+
+    #[cfg(test)]
+    pub(super) fn token(&self) -> Option<&str> {
+        self.token.as_deref()
     }
 
     fn ensure_client_id(&mut self) -> Result<String, String> {
@@ -217,7 +248,7 @@ impl ScApi {
             let url = if path_or_url.starts_with("http://") || path_or_url.starts_with("https://") {
                 with_client_id(path_or_url, &client_id)?
             } else {
-                api_url(path_or_url, &client_id, params)?
+                api_url(&self.api_base, path_or_url, &client_id, params)?
             };
             if !trusted_api(&url) {
                 return Err("Недоверенный адрес API SoundCloud".into());
@@ -770,9 +801,14 @@ fn resolve_segment_url(raw: &str, base: Option<&Url>) -> Option<String> {
     base.and_then(|b| b.join(raw).ok()).map(String::from)
 }
 
-fn api_url(path: &str, client_id: &str, params: &[(&str, &str)]) -> Result<String, String> {
+fn api_url(
+    base: &str,
+    path: &str,
+    client_id: &str,
+    params: &[(&str, &str)],
+) -> Result<String, String> {
     let mut url =
-        Url::parse(&format!("{API}{path}")).map_err(|_| "Некорректный адрес SoundCloud")?;
+        Url::parse(&format!("{base}{path}")).map_err(|_| "Некорректный адрес SoundCloud")?;
     {
         let mut q = url.query_pairs_mut();
         q.append_pair("client_id", client_id);
@@ -918,6 +954,13 @@ pub type DiscoverPage = (Vec<ScTrackItem>, Option<String>);
 
 fn trusted_api(href: &str) -> bool {
     Url::parse(href).is_ok_and(|url| {
+        #[cfg(test)]
+        if matches!(url.host_str(), Some("127.0.0.1" | "localhost"))
+            && url.username().is_empty()
+            && url.password().is_none()
+        {
+            return true;
+        }
         url.scheme() == "https"
             && matches!(
                 url.host_str(),
@@ -1004,6 +1047,60 @@ fn normalize_token(raw: &str) -> String {
         return format!("Bearer {}", text[7..].trim().trim_matches(|c| c == '"' || c == '\''));
     }
     text.trim_matches(|c| c == '"' || c == '\'').to_string()
+}
+
+fn percent_decode(input: &str) -> String {
+    let b = input.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%'
+            && i + 2 < b.len()
+            && let Ok(v) = u8::from_str_radix(&input[i + 1..i + 3], 16)
+        {
+            out.push(v);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Turns whatever the user pasted into tokens worth trying. Newer SoundCloud
+/// `oauth_token` cookies are a (possibly percent-encoded) JSON array of strings;
+/// each element is a candidate, tried with both `OAuth` and `Bearer` schemes.
+pub fn token_candidates(raw: &str) -> Vec<String> {
+    let mut text = normalize_token(raw);
+    let mut bearer = false;
+    if let Some(rest) = text.strip_prefix("Bearer ") {
+        text = rest.trim().to_string();
+        bearer = true;
+    }
+    if text.contains('%') {
+        text = percent_decode(&text);
+    }
+    let parts: Vec<String> = match serde_json::from_str::<Value>(&text) {
+        Ok(Value::Array(items)) => items
+            .iter()
+            .filter_map(|v| v.as_str())
+            .map(str::to_string)
+            .collect(),
+        Ok(Value::String(one)) => vec![one],
+        _ => vec![text],
+    };
+    let mut out = Vec::new();
+    for part in parts.into_iter().filter(|p| !p.is_empty()) {
+        if bearer {
+            out.push(format!("Bearer {part}"));
+            out.push(part);
+        } else {
+            out.push(part.clone());
+            out.push(format!("Bearer {part}"));
+        }
+    }
+    out
 }
 
 fn sc_http_error(status: u16) -> String {
