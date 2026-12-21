@@ -690,7 +690,7 @@ impl CoverRenderer {
             cy,
             scale,
             aspect,
-        } = CellGeometry::new(width, height, mode, margin);
+        } = CellGeometry::new(width, height, mode, margin, CellGeometry::TEXT_ASPECT);
 
         match palette {
             GlyphPalette::HalfBlock | GlyphPalette::Pixel => {
@@ -997,8 +997,11 @@ pub struct CellGeometry {
 }
 
 impl CellGeometry {
-    pub fn new(width: usize, height: usize, mode: CoverMode, margin: f32) -> Self {
-        let aspect = 0.5f32;
+    /// The cells of the terminal's text, taken as twice as tall as wide.
+    pub const TEXT_ASPECT: f32 = 0.5;
+
+    /// For a grid of cells `aspect` (width over height) in shape.
+    pub fn new(width: usize, height: usize, mode: CoverMode, margin: f32, aspect: f32) -> Self {
         let projection = match mode {
             CoverMode::Spin3D => spin_projection_extent(),
             CoverMode::StaticGlow | CoverMode::Disc | CoverMode::Cassette => 1.0,
@@ -1012,8 +1015,9 @@ impl CellGeometry {
     }
 }
 
-/// Samples the cover `per_x` x `per_y` times per cell on the ASCII renderers' grid,
-/// row by row: (linear colour, coverage).
+/// Samples the cover `per_x` x `per_y` times per cell on a grid of cells
+/// `aspect` (width over height) in shape, row by row: (linear colour, coverage).
+/// The ASCII renderers' grid is `CellGeometry::TEXT_ASPECT`.
 #[allow(clippy::too_many_arguments)]
 pub fn sample_cells(
     tex: &CoverTexture,
@@ -1024,9 +1028,10 @@ pub fn sample_cells(
     mode: CoverMode,
     angle: f32,
     margin: f32,
+    aspect: f32,
     out: &mut Vec<([f32; 3], f32)>,
 ) {
-    let g = CellGeometry::new(width, height, mode, margin);
+    let g = CellGeometry::new(width, height, mode, margin, aspect);
     let (step_x, step_y) = (g.aspect / g.scale, 1.0 / g.scale);
     out.clear();
     for y in 0..height * per_y {
