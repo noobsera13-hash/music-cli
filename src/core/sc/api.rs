@@ -1116,6 +1116,89 @@ fn sc_http_error(status: u16) -> String {
 mod tests {
     use super::*;
 
+    /// A track streamed as segments, served by the loopback; `/seg2` is slow,
+    /// and missing when `broken`.
+    fn hls_server(broken: bool) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let base = url.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let base = base.clone();
+                std::thread::spawn(move || {
+                    use std::io::BufRead;
+                    let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+                    let mut first = String::new();
+                    let _ = reader.read_line(&mut first);
+                    let mut line = String::new();
+                    while reader.read_line(&mut line).unwrap_or(0) > 2 {
+                        line.clear();
+                    }
+                    let mut status = "200 OK";
+                    let body = if first.starts_with("GET /stream") {
+                        format!(r#"{{"url":"{base}/list.m3u8"}}"#)
+                    } else if first.starts_with("GET /list") {
+                        "#EXTM3U\nseg1\nseg2\n".into()
+                    } else if first.starts_with("GET /seg1") {
+                        "a".repeat(4096)
+                    } else {
+                        std::thread::sleep(Duration::from_millis(200));
+                        if broken {
+                            status = "500 Broken";
+                        }
+                        "b".repeat(4096)
+                    };
+                    let mut stream = stream;
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                });
+            }
+        });
+        url
+    }
+
+    fn fetch_hls(dir: &Path, base: &str) -> Result<PathBuf, String> {
+        let mut api = ScApi::new(dir.to_path_buf(), None);
+        api.set_client_id("abc123");
+        let item = parse_track(&serde_json::json!({"id": 1, "title": "t"})).unwrap();
+        let candidate = TranscodingCandidate {
+            protocol: "hls".into(),
+            url: format!("{base}/stream"),
+            ext: "mp3".into(),
+            codec: "mp3".into(),
+        };
+        api.download_hls_to_cache(&item, &candidate, "")
+    }
+
+    #[test]
+    fn the_same_stream_fetched_twice_at_once_is_whole_and_a_failed_one_leaves_nothing() {
+        let dir = std::env::temp_dir().join(format!("mc-hls-{}", std::process::id()));
+        let good = hls_server(false);
+        std::thread::scope(|scope| {
+            let fetches: Vec<_> = (0..2)
+                .map(|n| {
+                    let (dir, good) = (&dir, &good);
+                    scope.spawn(move || {
+                        std::thread::sleep(Duration::from_millis(n * 100));
+                        fetch_hls(dir, good)
+                    })
+                })
+                .collect();
+            for fetch in fetches {
+                let path = fetch.join().unwrap().unwrap();
+                let bytes = fs::read(path).unwrap();
+                assert_eq!(bytes, ["a".repeat(4096), "b".repeat(4096)].concat().as_bytes());
+            }
+        });
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(fetch_hls(&dir, &hls_server(true)).is_err());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn discover_extracts_nested_tracks_and_checks_continuation_origin() {
         let mut raw = serde_json::json!({"collection": [
