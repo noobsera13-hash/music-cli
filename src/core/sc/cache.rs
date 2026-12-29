@@ -64,6 +64,7 @@ fn evict(dir: &Path, path: &Path) -> io::Result<()> {
         let _ = fs::rename(&renamed, path);
         return Err(error);
     }
+    let _ = fs::remove_file(crate::core::art::cover_sidecar_path(path));
     Ok(())
 }
 
@@ -103,17 +104,22 @@ mod tests {
         let active = root.join("sc-1.mp3");
         let extra = root.join("sc-2.mp3");
         let part = root.join("sc-2.part");
-        for path in [&active, &extra, &part] {
+        let active_cover = crate::core::art::cover_sidecar_path(&active);
+        let extra_cover = crate::core::art::cover_sidecar_path(&extra);
+        for path in [&active, &extra, &part, &active_cover, &extra_cover] {
             fs::write(path, b"test").unwrap();
         }
         assert_eq!(stats(root), Stats { files: 2, bytes: 8 });
         prune(root, 4, std::slice::from_ref(&active));
-        assert!(!extra.exists());
+        assert!(!extra.exists() && !extra_cover.exists());
+        assert!(active_cover.exists());
         fs::write(&extra, b"test").unwrap();
+        fs::write(&extra_cover, b"test").unwrap();
         assert_eq!(
             clear(root, std::slice::from_ref(&active)),
             (Stats { files: 1, bytes: 4 }, 0)
         );
-        assert!(active.exists() && part.exists());
+        assert!(active.exists() && active_cover.exists() && part.exists());
+        assert!(!extra.exists() && !extra_cover.exists());
     }
 }

@@ -559,17 +559,26 @@ impl GraphicsManager {
             }
             // A terminal paints Sixel bands in groups of six pixels.
             (width, sixel_height(height))
-        } else if width.max(height) > 400 {
-            (
-                (width * 400 / width.max(height)).max(1),
-                (height * 400 / width.max(height)).max(1),
-            )
         } else {
             (width, height)
         };
         let animated = request.mode != CoverMode::StaticGlow;
+        // Keep the cover at the window's full pixel resolution. Only very large
+        // windows are scaled down, preserving aspect, to the raster budget.
+        let mut size = size;
         if request.layer.is_none()
-            && size.0.saturating_mul(size.1) > 1_500_000
+            && protocol != GraphicsProtocol::Sixel
+            && u64::from(size.0).saturating_mul(u64::from(size.1)) > 1_500_000
+        {
+            let area = u64::from(size.0) * u64::from(size.1);
+            let scale = (1_500_000.0 / area as f64).sqrt();
+            size = (
+                (f64::from(size.0) * scale).floor().max(1.0) as u32,
+                (f64::from(size.1) * scale).floor().max(1.0) as u32,
+            );
+        }
+        if request.layer.is_none()
+            && u64::from(size.0).saturating_mul(u64::from(size.1)) > 1_500_000
             && !(animated && protocol == GraphicsProtocol::Sixel)
         {
             return false;
@@ -908,6 +917,7 @@ mod tests {
     use super::*;
     use crate::app::App;
     use crate::config::AppConfig;
+    use crate::ui::input::handle_event;
     use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
     use ratatui::{Terminal, backend::TestBackend};
 
@@ -1488,6 +1498,82 @@ mod tests {
             let config: AppConfig =
                 serde_json::from_value(serde_json::json!({ "glyph_palette": name })).unwrap();
             assert_eq!(config.glyph_palette, expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn large_hd_covers_keep_the_window_resolution() {
+        // 120x60 cells at 8x16 px: a square 960x960 cover, formerly capped at 400.
+        let mut square_manager = manager(GraphicsProtocol::Kitty);
+        let (jobs, _) = control_worker(&mut square_manager);
+        let rect = Rect::new(0, 0, 120, 60);
+        assert!(!square_manager.request(PlacementRequest {
+            mode: CoverMode::StaticGlow,
+            ..request(rect)
+        }));
+        assert_eq!(jobs.try_recv().unwrap().key.size, (960, 960));
+
+        // Bigger windows scale to the raster budget instead of failing or clamping at 400.
+        let mut huge_manager = manager(GraphicsProtocol::Kitty);
+        let (jobs, _) = control_worker(&mut huge_manager);
+        let huge = Rect::new(0, 0, 400, 200);
+        assert!(!huge_manager.request(PlacementRequest {
+            mode: CoverMode::StaticGlow,
+            ..request(huge)
+        }));
+        let size = jobs.try_recv().unwrap().key.size;
+        assert!(size.0 > 400 && size.1 > 400, "{size:?}");
+        assert!(
+            u64::from(size.0) * u64::from(size.1) <= 1_500_000,
+            "{size:?}"
+        );
+    }
+
+    #[test]
+    fn large_zen_hd_cover_does_not_depend_on_hands_and_follows_resize() {
+        for view in [PlayerView::CoverLyrics, PlayerView::CoverOnly] {
+            let (mut app, _, _) = App::for_test(AppConfig::default());
+            app.config.glyph_palette = GlyphPalette::Pixel;
+            app.config.cover_mode = CoverMode::StaticGlow;
+            app.view_mode = view;
+            app.graphics
+                .set_caps(manager(GraphicsProtocol::Kitty).caps());
+            let (jobs, _) = control_worker(&mut app.graphics);
+            let mut terminal = Terminal::new(TestBackend::new(200, 60)).unwrap();
+            terminal
+                .draw(|frame| crate::ui::draw(frame, &mut app))
+                .unwrap();
+            let cover_size = |jobs: &Receiver<Job>| {
+                jobs.try_iter()
+                    .find(|job| job.surface == Surface::Cover)
+                    .map(|job| job.key.size)
+                    .unwrap()
+            };
+            let without_hands = cover_size(&jobs);
+            assert!(
+                without_hands.0 > 400 && without_hands.1 > 400,
+                "{view:?} {without_hands:?}"
+            );
+            assert_eq!(without_hands.0, without_hands.1, "{view:?}");
+
+            app.toggle_zen_hands();
+            terminal
+                .draw(|frame| crate::ui::draw(frame, &mut app))
+                .unwrap();
+            let with_hands = cover_size(&jobs);
+            assert_eq!(with_hands, without_hands, "{view:?}");
+
+            app.toggle_zen_hands();
+            handle_event(&mut app, Event::Resize(240, 72));
+            let mut terminal = Terminal::new(TestBackend::new(240, 72)).unwrap();
+            terminal
+                .draw(|frame| crate::ui::draw(frame, &mut app))
+                .unwrap();
+            let resized = cover_size(&jobs);
+            assert!(
+                resized.0 > without_hands.0 && resized.1 > without_hands.1,
+                "{view:?} {without_hands:?} -> {resized:?}"
+            );
         }
     }
 

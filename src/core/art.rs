@@ -10,7 +10,7 @@ use std::f32::consts::{PI, TAU};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-const TEX_SIZE: u32 = 192;
+const TEX_SIZE: u32 = 512;
 
 /// Shape-aware 6-region ASCII glyph dictionary: [top-L, top-R, mid-L, mid-R, bot-L, bot-R].
 /// Matching a 2x3 brightness vector per terminal cell recovers diagonal edges, curves, faces, and text
@@ -475,9 +475,9 @@ fn load_cover_for_source(
     source: &TrackSource,
 ) -> (CoverTexture, Option<PathBuf>) {
     let loaded = match source {
-        TrackSource::Local(path) => {
-            load_embedded_picture(path).or_else(|| load_folder_picture(path))
-        }
+        TrackSource::Local(path) => load_embedded_picture(path)
+            .or_else(|| load_sidecar_picture(path))
+            .or_else(|| load_folder_picture(path)),
         TrackSource::HttpVod {
             cover_url: Some(url),
             ..
@@ -485,7 +485,12 @@ fn load_cover_for_source(
         | TrackSource::Spotify {
             cover_url: Some(url),
             ..
-        } => load_http_picture(url),
+        } => load_http_picture(url).or_else(|| {
+            let large = url.replace("-t500x500.", "-large.");
+            (large != url.as_str())
+                .then(|| load_http_picture(&large))
+                .flatten()
+        }),
         TrackSource::HttpVod {
             cover_url: None, ..
         }
@@ -585,6 +590,18 @@ pub(crate) fn load_embedded_picture(path: &Path) -> Option<DynamicImage> {
         }
     }
     None
+}
+
+/// Cover saved next to a cached stream file (e.g. SoundCloud HLS downloads).
+pub(crate) fn cover_sidecar_path(audio_path: &Path) -> PathBuf {
+    let mut name = audio_path.file_name().unwrap_or_default().to_os_string();
+    name.push(".cover");
+    audio_path.with_file_name(name)
+}
+
+fn load_sidecar_picture(audio_path: &Path) -> Option<DynamicImage> {
+    let bytes = std::fs::read(cover_sidecar_path(audio_path)).ok()?;
+    image::load_from_memory(&bytes).ok()
 }
 
 fn load_folder_picture(audio_path: &Path) -> Option<DynamicImage> {
@@ -1321,6 +1338,24 @@ fn cell_hash(x: u32, y: u32, seed: u64) -> u64 {
 mod tests {
 
     use super::*;
+
+    #[test]
+    fn sidecar_cover_is_found_next_to_cached_stream() {
+        let dir = std::env::temp_dir().join(format!("mc-sidecar-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let audio = dir.join("sc-1.m4a");
+        let img = image::RgbImage::from_pixel(4, 4, image::Rgb([200, 10, 10]));
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgb8(img)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        std::fs::write(cover_sidecar_path(&audio), &png).unwrap();
+        assert_eq!(cover_sidecar_path(&audio), dir.join("sc-1.m4a.cover"));
+        assert!(load_sidecar_picture(&audio).is_some());
+        let texture = load_cover_for_source(7, &TrackSource::Local(audio));
+        assert_ne!(texture.0.track_id, 0);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn animated_cover_rasters_have_transparent_corners() {

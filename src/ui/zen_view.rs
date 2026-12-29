@@ -64,7 +64,7 @@ fn draw_cover_and_lyrics(frame: &mut Frame, app: &mut App, area: Rect) {
 
 fn draw_centered_cover(frame: &mut Frame, app: &mut App, area: Rect) {
     let mut layout = cover_pane::layout_for(app, area);
-    if !app.zen_hands || !app.view_mode.is_centered_zen() || layout.cover.is_empty() {
+    if !app.view_mode.is_centered_zen() || layout.cover.is_empty() {
         cover_pane::draw_layout(frame, app, layout);
         return;
     }
@@ -78,10 +78,11 @@ fn draw_centered_cover(frame: &mut Frame, app: &mut App, area: Rect) {
     let aspect = f32::from(cell_w) / f32::from(cell_h);
     let padding = layout.side_padding() + 2;
     let mut cover = layout.cover;
-    if layout.perimeter.is_none() {
-        // The cover is already square inside a full-width canvas. Keep only the
-        // center of that canvas so the native raster can't cover the hands.
-        // Leave extra space in the canvas for the text-mode Disc's orbit rays.
+    // A native image spans its whole rectangle. Keep the cover square in pixels
+    // so the artwork uses the full height instead of sitting letterboxed in a
+    // wide canvas; do this with hands off too, so hands never change its size
+    // or resolution. Leave extra space in text mode for Disc's orbit rays.
+    if layout.perimeter.is_none() && (native || app.zen_hands) {
         let width = ((f32::from(cover.height) / aspect).ceil() as u16)
             .saturating_add(
                 if !native
@@ -105,6 +106,11 @@ fn draw_centered_cover(frame: &mut Frame, app: &mut App, area: Rect) {
         .right()
         .saturating_sub(cover.right())
         .saturating_sub(padding);
+    if !app.zen_hands {
+        layout.cover = cover;
+        cover_pane::draw_layout(frame, app, layout);
+        return;
+    }
     if left.min(right) < 8 {
         cover_pane::draw_layout(frame, app, layout);
         return;

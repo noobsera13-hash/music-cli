@@ -428,6 +428,31 @@ impl ScApi {
         Ok(out)
     }
 
+    /// Saves cover art next to a cached HLS file: the file is played as a
+    /// local track, so its artwork URL would otherwise be lost.
+    fn save_cover_sidecar(&self, item: &ScTrackItem, audio: &Path) {
+        let Some(url) = item.artwork_url.as_deref() else {
+            return;
+        };
+        let sidecar = crate::core::art::cover_sidecar_path(audio);
+        if sidecar.is_file() {
+            return;
+        }
+        let fallback = url.replace("-t500x500.", "-large.");
+        for candidate in [url.to_string(), fallback] {
+            if candidate.is_empty() {
+                continue;
+            }
+            if let Ok((status, bytes)) = self.get_bytes(&candidate, false, 4 * 1024 * 1024)
+                && (200..300).contains(&status)
+                && !bytes.is_empty()
+            {
+                let _ = fs::write(&sidecar, &bytes);
+                return;
+            }
+        }
+    }
+
     /// Fetches a small public resource such as artwork.
     pub fn fetch_bytes(&self, url: &str, limit: u64) -> Option<Vec<u8>> {
         match self.get_bytes(url, false, limit) {
@@ -594,6 +619,9 @@ impl ScApi {
             if candidate.protocol == "hls" {
                 match self.download_hls_to_cache(item, candidate, &track_auth) {
                     Ok(path) => {
+                        // The cached file is played as a local track, which loses the
+                        // artwork URL; keep the cover next to it for the art loader.
+                        self.save_cover_sidecar(item, &path);
                         return Ok(ResolvedScAudio::CachedFile {
                             path,
                             ext: candidate.ext.clone(),
