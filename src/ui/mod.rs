@@ -293,7 +293,7 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
             Span::styled(" трек  ", dim),
             Span::styled("tab", key),
             Span::styled(" вид  ", dim),
-            Span::styled("v/g/e", key),
+            Span::styled("v/g/z/e", key),
             Span::styled(" арт  ", dim),
             Span::styled("/ .", key),
             Span::styled(" поиск  ", dim),

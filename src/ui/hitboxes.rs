@@ -22,6 +22,7 @@ pub enum HitAction {
     Volume,
     CoverMode,
     GlyphMode,
+    ArtScale,
     ToggleZenHands,
     Visualizer,
     PlayerView,

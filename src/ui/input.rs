@@ -693,6 +693,7 @@ fn handle_mouse(app: &mut App, mouse: MouseEvent) {
             HitAction::Repeat => app.cycle_repeat(),
             HitAction::CoverMode => app.cycle_cover_mode(),
             HitAction::GlyphMode => app.cycle_glyph_palette(),
+            HitAction::ArtScale => app.cycle_art_scale(),
             HitAction::ToggleZenHands => app.toggle_zen_hands(),
             HitAction::Visualizer => app.cycle_visualizer_mode(),
             HitAction::PlayerView => app.cycle_player_view(),
@@ -1005,6 +1006,50 @@ mod tests {
             }
             assert_eq!(seen, [1.0, 2.0, 3.0, 4.0, 5.0, 1.0], "{key}");
         }
+    }
+
+    #[test]
+    fn player_hints_show_live_ascii_size_and_include_z() {
+        let (mut app, _commands, _events) = App::for_test(AppConfig::default());
+        let mut terminal = Terminal::new(TestBackend::new(160, 40)).unwrap();
+        let frame_text = |terminal: &Terminal<TestBackend>| {
+            let buffer = terminal.backend().buffer();
+            (0..buffer.area.height)
+                .map(|y| {
+                    (0..buffer.area.width)
+                        .map(|x| buffer[(x, y)].symbol())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        for (expected_z, expected_footer, key) in [
+            ("z:1x", "v/g/z/e", None),
+            ("z:2x", "v/g/z/e", Some('z')),
+            ("z:3x", "v/g/z/e", Some('z')),
+        ] {
+            if let Some(key) = key {
+                press(&mut app, KeyCode::Char(key));
+            }
+            // The transient status line temporarily replaces the footer hints.
+            app.status_msg = None;
+            terminal
+                .draw(|frame| crate::ui::draw(frame, &mut app))
+                .unwrap();
+            let text = frame_text(&terminal);
+            assert!(text.contains(expected_z), "{text}");
+            assert!(text.contains(expected_footer), "{text}");
+        }
+        // Changing the size from the settings menu updates the same hint.
+        crate::ui::settings::activate(
+            &mut app,
+            crate::ui::settings::SettingsAction::ArtScale,
+        );
+        app.status_msg = None;
+        terminal
+            .draw(|frame| crate::ui::draw(frame, &mut app))
+            .unwrap();
+        assert!(frame_text(&terminal).contains("z:4x"));
     }
 
     #[test]

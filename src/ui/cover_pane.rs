@@ -341,6 +341,10 @@ pub fn mode_buttons(app: &App, view: String) -> Vec<(String, HitAction)> {
             HitAction::GlyphMode,
         ),
         (
+            format!("z:{}x", app.config.art_scale),
+            HitAction::ArtScale,
+        ),
+        (
             format!("e:{}", app.config.visualizer_mode.label()),
             HitAction::Visualizer,
         ),
@@ -449,6 +453,25 @@ mod tests {
     use crate::core::types::{GlyphPalette, PlayerView};
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
+
+    #[test]
+    fn mode_bar_shows_current_ascii_size_between_glyph_and_visualizer() {
+        let (mut app, _commands, _events) = App::for_test(AppConfig::default());
+        for (scale, expected) in [
+            (1.0, "z:1x"),
+            (2.0, "z:2x"),
+            (3.0, "z:3x"),
+            (4.0, "z:4x"),
+            (5.0, "z:5x"),
+        ] {
+            app.config.art_scale = scale;
+            let buttons = mode_buttons(&app, "Tab:вид".into());
+            assert_eq!(buttons[3].0, expected);
+            assert_eq!(buttons[3].1, HitAction::ArtScale);
+            assert_eq!(buttons[2].1, HitAction::GlyphMode);
+            assert_eq!(buttons[4].1, HitAction::Visualizer);
+        }
+    }
 
     #[test]
     fn bars_reserve_a_separate_pane_and_off_releases_it() {
