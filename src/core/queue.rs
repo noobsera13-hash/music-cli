@@ -98,6 +98,10 @@ impl QueueState {
         self.position.map_or(0, |pos| self.entries.len() - pos - 1)
     }
 
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
     pub fn entry(&self, pos: usize) -> Option<&QueueEntry> {
         self.entries.get(pos)
     }

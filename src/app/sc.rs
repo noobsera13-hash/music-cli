@@ -46,6 +46,8 @@ pub struct ScState {
     pub error: Option<String>,
     pub(super) pending_resolve:
         Option<(RequestId, QueueEntryId, u64, OpenIntent, std::time::Instant)>,
+    pub(super) retried_entry: Option<QueueEntryId>,
+    pub(super) skip_chain: usize,
     pub(super) session_loaded: bool,
 }
 
@@ -346,6 +348,11 @@ impl App {
         self.start_queue(entries, start, true, None, false);
     }
 
+    pub(super) fn reset_sc_resolve_state(&mut self) {
+        self.sc.retried_entry = None;
+        self.sc.skip_chain = 0;
+    }
+
     pub(super) fn resolve_sc_current(
         &mut self,
         entry_id: QueueEntryId,
@@ -614,11 +621,102 @@ impl App {
                             self.send_playable(&entry, playable, intent);
                         }
                         Err(err) => {
-                            self.set_status(err);
+                            self.handle_sc_resolve_error(&item, &entry, err, intent);
                         }
                     }
                 }
             }
+        }
+    }
+
+    fn handle_sc_resolve_error(
+        &mut self,
+        item: &ScTrackItem,
+        entry: &crate::core::queue::QueueEntry,
+        error: String,
+        intent: OpenIntent,
+    ) {
+        let failure = ScResolveFailure::classify(&error);
+        if failure.retryable() && self.sc.retried_entry != Some(entry.id) {
+            self.sc.retried_entry = Some(entry.id);
+            self.resolve_sc_current(entry.id, item, intent);
+            self.set_status(format!("SoundCloud: повторная попытка — «{}»…", item.title));
+            return;
+        }
+        self.sc.retried_entry = None;
+        let notice = format!("Пропущен: {} — {}", item.title, failure.label());
+        if self.sc.skip_chain < self.queue.len() {
+            self.sc.skip_chain += 1;
+        }
+        if let Some(pos) = self.queue.next(self.config.repeat, false)
+            && self.sc.skip_chain < self.queue.len()
+        {
+            self.revoke_prime();
+            self.advance_to(pos);
+            self.set_status(notice);
+        } else {
+            self.stop_from_media();
+            self.set_status("В очереди нет воспроизводимых треков");
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ScResolveFailure {
+    DrmOrUnavailable,
+    AccessDenied,
+    NotFound,
+    Temporary,
+    Other,
+}
+
+impl ScResolveFailure {
+    fn classify(message: &str) -> Self {
+        if message.contains("DRM")
+            || message.contains("Go+")
+            || message.contains("не отдал доступный поток")
+        {
+            Self::DrmOrUnavailable
+        } else if message.contains("требуется вход") || message.contains("доступ ограничен") {
+            Self::AccessDenied
+        } else if message.contains("не найдены") || message.contains("Некорректный ID трека") {
+            Self::NotFound
+        } else if let Some(code) = message
+            .strip_prefix("SoundCloud: HTTP ")
+            .and_then(|code| code.trim().parse::<u16>().ok())
+        {
+            if code == 429 || (500..600).contains(&code) {
+                Self::Temporary
+            } else {
+                Self::Other
+            }
+        } else if message.contains("недоступен")
+            || message.contains("Не удалось прочитать ответ")
+            || message.contains("Попробуй позже")
+            || message.contains("слишком много запросов")
+            || message.contains("отклонил запрос")
+            || message.contains("Некорректный JSON")
+            || message.contains("Не удалось получить client_id")
+            || message.contains("Не удалось открыть поток")
+            || message.contains("вернул URL потока")
+        {
+            Self::Temporary
+        } else {
+            Self::Other
+        }
+    }
+
+    fn retryable(self) -> bool {
+        matches!(self, Self::Temporary)
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::DrmOrUnavailable => "DRM/недоступен",
+            Self::AccessDenied => "доступ ограничен",
+            Self::NotFound => "не найден",
+            Self::Temporary => "ошибка сети",
+            Self::Other => "ошибка",
         }
     }
 }
@@ -656,6 +754,197 @@ fn add_diverse_page(existing: &mut Vec<ScTrackItem>, page: Vec<ScTrackItem>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::AppConfig;
+    use crate::core::types::{AudioCommand, RepeatMode};
+
+    fn sc_track(id: &str, title: &str) -> ScTrackItem {
+        ScTrackItem {
+            id: id.into(),
+            title: title.into(),
+            artist: "Artist".into(),
+            duration_ms: None,
+            artwork_url: None,
+            permalink_url: None,
+        }
+    }
+
+    fn sc_app() -> (
+        App,
+        crossbeam_channel::Receiver<AudioCommand>,
+        crossbeam_channel::Receiver<ScRequest>,
+        crossbeam_channel::Sender<ScResponse>,
+    ) {
+        let (mut app, audio, _) = App::for_test(AppConfig::default());
+        let (req_tx, req_rx) = crossbeam_channel::unbounded();
+        let (res_tx, res_rx) = crossbeam_channel::unbounded();
+        app.sc_req_tx = req_tx;
+        app.sc_res_rx = res_rx;
+        (app, audio, req_rx, res_tx)
+    }
+
+    fn start_sc_queue(app: &mut App, tracks: &[ScTrackItem]) {
+        let entries = tracks
+            .iter()
+            .cloned()
+            .map(|item| (item.track_id(), QueueSource::SoundCloud(item)))
+            .collect();
+        app.start_queue(entries, 0, true, None, false);
+    }
+
+    fn fail_sc(
+        app: &mut App,
+        res_tx: &crossbeam_channel::Sender<ScResponse>,
+        request: ScRequest,
+        message: &str,
+    ) -> ScTrackItem {
+        let ScRequest::ResolveTrack {
+            request_id, item, ..
+        } = request
+        else {
+            panic!("expected ResolveTrack");
+        };
+        res_tx
+            .send(ScResponse::TrackResolved {
+                request_id,
+                item: item.clone(),
+                result: Err(message.into()),
+            })
+            .unwrap();
+        app.tick(0.0);
+        item
+    }
+
+    #[test]
+    fn drm_track_is_skipped_with_a_notice_and_the_next_track_plays() {
+        let (mut app, audio, req_rx, res_tx) = sc_app();
+        let tracks = [sc_track("1", "Locked"), sc_track("2", "Playable")];
+        start_sc_queue(&mut app, &tracks);
+        let first = req_rx.try_recv().unwrap();
+        fail_sc(
+            &mut app,
+            &res_tx,
+            first,
+            "SoundCloud не отдал доступный поток для этого трека (возможно, DRM или Go+)",
+        );
+        let status = app.status_msg.as_ref().unwrap().0.as_str();
+        assert_eq!(status, "Пропущен: Locked — DRM/недоступен");
+        assert_eq!(app.queue.current().unwrap().track_id, tracks[1].track_id());
+
+        let ScRequest::ResolveTrack {
+            request_id, item, ..
+        } = req_rx.try_recv().unwrap()
+        else {
+            panic!("expected ResolveTrack for the next track");
+        };
+        assert_eq!(item.id, "2");
+        res_tx
+            .send(ScResponse::TrackResolved {
+                request_id,
+                item,
+                result: Ok(ResolvedScAudio::Stream {
+                    url: "https://cdn.example/stream.mp3".into(),
+                    ext: "mp3".into(),
+                    codec: "mp3".into(),
+                }),
+            })
+            .unwrap();
+        app.tick(0.0);
+        assert!(matches!(audio.try_recv(), Ok(AudioCommand::Open { .. })));
+        assert_eq!(
+            app.status_msg.as_ref().unwrap().0,
+            "Пропущен: Locked — DRM/недоступен"
+        );
+    }
+
+    #[test]
+    fn a_queue_of_only_unplayable_tracks_stops_instead_of_looping() {
+        let (mut app, audio, req_rx, res_tx) = sc_app();
+        app.config.repeat = RepeatMode::All;
+        let tracks = [
+            sc_track("1", "Locked 1"),
+            sc_track("2", "Locked 2"),
+            sc_track("3", "Locked 3"),
+        ];
+        start_sc_queue(&mut app, &tracks);
+        for track in &tracks {
+            let item = fail_sc(
+                &mut app,
+                &res_tx,
+                req_rx.try_recv().unwrap(),
+                "SoundCloud не отдал доступный поток для этого трека (возможно, DRM или Go+)",
+            );
+            assert_eq!(item.id, track.id);
+        }
+        assert!(req_rx.try_recv().is_err(), "must not wrap forever");
+        assert!(app.sc.pending_resolve.is_none());
+        assert_eq!(
+            app.status_msg.as_ref().unwrap().0,
+            "В очереди нет воспроизводимых треков"
+        );
+        assert!(matches!(audio.try_recv(), Ok(AudioCommand::Stop)));
+    }
+
+    #[test]
+    fn temporary_network_error_retries_once_then_skips() {
+        let (mut app, _audio, req_rx, res_tx) = sc_app();
+        let tracks = [sc_track("1", "Flaky"), sc_track("2", "Playable")];
+        start_sc_queue(&mut app, &tracks);
+        let first = req_rx.try_recv().unwrap();
+        fail_sc(
+            &mut app,
+            &res_tx,
+            first,
+            "SoundCloud недоступен. Проверь интернет или VPN",
+        );
+        assert!(app.status_msg.as_ref().unwrap().0.contains("повторная попытка"));
+        let ScRequest::ResolveTrack { item, .. } = req_rx.try_recv().unwrap() else {
+            panic!("expected retry");
+        };
+        assert_eq!(item.id, "1");
+        assert_eq!(app.queue.current().unwrap().track_id, tracks[0].track_id());
+        let retry = ScRequest::ResolveTrack {
+            request_id: app.sc.pending_resolve.unwrap().0,
+            item,
+            keep: Vec::new(),
+        };
+        fail_sc(
+            &mut app,
+            &res_tx,
+            retry,
+            "SoundCloud недоступен. Проверь интернет или VPN",
+        );
+        assert_eq!(
+            app.status_msg.as_ref().unwrap().0,
+            "Пропущен: Flaky — ошибка сети"
+        );
+        let ScRequest::ResolveTrack { item, .. } = req_rx.try_recv().unwrap() else {
+            panic!("expected next track after exhausted retry");
+        };
+        assert_eq!(item.id, "2");
+        assert_eq!(app.queue.current().unwrap().track_id, tracks[1].track_id());
+    }
+
+    #[test]
+    fn classifies_sc_resolve_errors() {
+        assert_eq!(
+            ScResolveFailure::classify(
+                "SoundCloud не отдал доступный поток для этого трека (возможно, DRM или Go+)"
+            ),
+            ScResolveFailure::DrmOrUnavailable
+        );
+        assert_eq!(
+            ScResolveFailure::classify("SoundCloud: требуется вход (L) или доступ ограничен"),
+            ScResolveFailure::AccessDenied
+        );
+        assert_eq!(
+            ScResolveFailure::classify("SoundCloud: HTTP 503"),
+            ScResolveFailure::Temporary
+        );
+        assert_eq!(
+            ScResolveFailure::classify("SoundCloud: HTTP 404"),
+            ScResolveFailure::Other
+        );
+    }
 
     #[test]
     fn new_discover_page_deduplicates_and_interleaves_authors() {

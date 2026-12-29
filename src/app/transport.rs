@@ -97,6 +97,7 @@ impl App {
         if start >= entries.len() {
             return;
         }
+        self.reset_sc_resolve_state();
         self.ym_wave_feedback("skip");
         self.ym_leave_wave();
         let wave = mix
@@ -134,6 +135,7 @@ impl App {
         playable: Playable,
         intent: OpenIntent,
     ) {
+        self.reset_sc_resolve_state();
         let request_id = self.alloc_req();
         self.transport.active_open = Some((request_id, entry.id));
         self.transport.pause_requested = (!intent.autoplay).then_some(true);
@@ -427,6 +429,7 @@ impl App {
             return;
         }
         if self.queue.current().is_some() {
+            self.reset_sc_resolve_state();
             self.revoke_prime();
             self.queue.revision += 1;
             self.open_current(None);
@@ -658,7 +661,7 @@ impl App {
         self.transport.primed = None;
     }
 
-    fn advance_to(&mut self, position: usize) {
+    pub(super) fn advance_to(&mut self, position: usize) {
         let Some(entry) = self.queue.move_to(position) else {
             return;
         };
@@ -719,6 +722,7 @@ impl App {
             self.play_current_tab_selection();
             return;
         }
+        self.reset_sc_resolve_state();
         self.ym_wave_feedback("skip");
         self.revoke_prime();
         if let Some(pos) = self.queue.next(self.config.repeat, false) {
@@ -740,6 +744,7 @@ impl App {
             self.seek_to_ms(0);
             return;
         }
+        self.reset_sc_resolve_state();
         self.revoke_prime();
         if let Some(pos) = self.queue.previous() {
             self.ym_wave_feedback("skip");
