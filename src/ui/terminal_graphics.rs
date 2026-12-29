@@ -654,16 +654,22 @@ impl GraphicsManager {
         let Some(ready) = &state.ready else {
             return false;
         };
-        let previous = self.active.get(&request.surface);
-        let id = previous
-            .or_else(|| self.wanted.get(&request.surface))
-            .map_or_else(
-                || {
-                    self.image_id = self.image_id.wrapping_add(1).max(1);
-                    self.image_id
-                },
-                |placement| placement.id,
-            );
+        let previous = self
+            .wanted
+            .get(&request.surface)
+            .or_else(|| self.active.get(&request.surface));
+        // Kitty replaces an image when it receives new data under the same id,
+        // dropping the old placement while the chunks are still arriving. Send a
+        // changed frame under a fresh id and remove the old one after it is shown.
+        let new_frame = protocol == GraphicsProtocol::Kitty
+            && previous.is_some_and(|placement| placement.serial != ready.serial);
+        let id = match previous {
+            Some(placement) if !new_frame => placement.id,
+            _ => {
+                self.image_id = self.image_id.wrapping_add(1).max(1);
+                self.image_id
+            }
+        };
         self.wanted.insert(
             request.surface,
             ImagePlacement {
@@ -708,13 +714,19 @@ impl GraphicsManager {
                     if self
                         .wanted
                         .get(surface)
-                        .is_none_or(|next| next.id != previous.id || next.rect != previous.rect)
+                        .is_none_or(|next| next.rect != previous.rect)
                     {
                         kitty_delete(&mut writer, previous.id)?;
                     }
                 }
+                // A replacement in the same rectangle keeps the old placement
+                // visible until `present` has sent the new image under its id.
                 self.active
-                    .retain(|surface, previous| self.wanted.get(surface) == Some(previous));
+                    .retain(|surface, previous| {
+                        self.wanted
+                            .get(surface)
+                            .is_some_and(|next| next.rect == previous.rect)
+                    });
             }
         } else if clear {
             self.active.clear();
@@ -767,6 +779,12 @@ impl GraphicsManager {
                 GraphicsProtocol::Sixel => writer.write_all(&ready.data)?,
                 GraphicsProtocol::ITerm2 => iterm(&mut writer, rect, &ready.data)?,
                 GraphicsProtocol::None => {}
+            }
+            if self.caps.protocol == GraphicsProtocol::Kitty
+                && let Some(previous) = self.active.get(surface)
+                && previous.id != placement.id
+            {
+                kitty_delete(&mut writer, previous.id)?;
             }
         }
         writer.write_all(b"\x1b8")?;
@@ -1045,6 +1063,59 @@ mod tests {
                 assert!(manager.active.is_empty());
             }
         }
+    }
+
+    #[test]
+    fn kitty_animation_shows_the_new_frame_before_removing_the_old_one() {
+        let mut manager = manager(GraphicsProtocol::Kitty);
+        let (jobs, done) = control_worker(&mut manager);
+        let rect = Rect::new(0, 0, 18, 8);
+        let frame = |angle| PlacementRequest {
+            angle,
+            mode: CoverMode::Disc,
+            ..request(rect)
+        };
+        let step = TAU / f32::from(manager.caps.protocol.cycle_frames());
+        assert!(!manager.request(frame(0.0)));
+        done.send(jobs.try_recv().unwrap().encode()).unwrap();
+        manager.begin_frame(context(), false);
+        assert!(manager.request(frame(0.0)));
+        let mut output = Vec::new();
+        manager.prepare_output(&mut output).unwrap();
+        manager.present(&mut output).unwrap();
+        let first_id = manager.active[&Surface::Cover].id;
+        assert!(
+            String::from_utf8_lossy(&output).contains(&format!(",i={first_id},p={first_id},"))
+        );
+
+        manager
+            .surfaces
+            .get_mut(&Surface::Cover)
+            .unwrap()
+            .last_submit = Some(Instant::now() - Duration::from_secs(3));
+        manager.begin_frame(context(), false);
+        assert!(manager.request(frame(step)));
+        done.send(jobs.try_recv().unwrap().encode()).unwrap();
+        manager.begin_frame(context(), false);
+        assert!(manager.request(frame(step)));
+        let second_id = manager.wanted[&Surface::Cover].id;
+        assert_ne!(second_id, first_id);
+        output.clear();
+        assert!(!manager.prepare_output(&mut output).unwrap());
+        assert!(
+            output.is_empty(),
+            "the old frame must stay up while the new one is sent"
+        );
+        manager.present(&mut output).unwrap();
+        let text = String::from_utf8(output).unwrap();
+        let sent = text
+            .find(&format!(",i={second_id},p={second_id},"))
+            .expect("new frame sent");
+        let deleted = text
+            .find(&format!("d=i,i={first_id}"))
+            .expect("old frame removed");
+        assert!(sent < deleted, "new frame must be complete first: {text}");
+        assert_eq!(manager.active[&Surface::Cover].id, second_id);
     }
 
     #[test]
