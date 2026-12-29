@@ -976,12 +976,14 @@ mod tests {
     #[test]
     fn z_steps_the_ascii_size_and_wraps() {
         let (mut app, _commands, _events) = App::for_test(AppConfig::default());
-        let mut seen = vec![app.config.art_scale];
-        for _ in 0..5 {
-            press(&mut app, KeyCode::Char('z'));
-            seen.push(app.config.art_scale);
+        for key in ['z', 'Z', 'я', 'Я'] {
+            let mut seen = vec![app.config.art_scale];
+            for _ in 0..5 {
+                press(&mut app, KeyCode::Char(key));
+                seen.push(app.config.art_scale);
+            }
+            assert_eq!(seen, [1.0, 2.0, 3.0, 4.0, 5.0, 1.0], "{key}");
         }
-        assert_eq!(seen, [1.0, 2.0, 3.0, 4.0, 5.0, 1.0]);
     }
 
     #[test]

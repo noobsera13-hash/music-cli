@@ -1571,6 +1571,26 @@ mod tests {
         }
     }
 
+    #[test]
+    fn ascii_size_applies_to_layered_palettes_only() {
+        for (palette, scale, drawn, layer) in [
+            (GlyphPalette::AsciiMini, 1.0, GlyphPalette::AsciiMini, Some(ArtLayer::Mini)),
+            (GlyphPalette::AsciiMini, 2.0, GlyphPalette::Mini, Some(ArtLayer::Fine(200))),
+            (GlyphPalette::Mini, 1.0, GlyphPalette::Mini, Some(ArtLayer::MiniAlone)),
+            (GlyphPalette::Mini, 5.0, GlyphPalette::Mini, Some(ArtLayer::Fine(500))),
+            (GlyphPalette::Ascii, 3.0, GlyphPalette::Ascii, None),
+            (GlyphPalette::HalfBlock, 3.0, GlyphPalette::HalfBlock, None),
+            (GlyphPalette::Pixel, 3.0, GlyphPalette::Pixel, None),
+        ] {
+            let (mut app, _, _) = App::for_test(AppConfig::default());
+            app.config.glyph_palette = palette;
+            app.config.art_scale = scale;
+            app.graphics.set_caps(manager(GraphicsProtocol::Kitty).caps());
+            assert_eq!(app.cover_palette(), drawn, "{palette:?} {scale}");
+            assert_eq!(app.cover_layer(), layer, "{palette:?} {scale}");
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn shared_memory_layers_send_a_name_and_old_objects_are_unlinked() {
