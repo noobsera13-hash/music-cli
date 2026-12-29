@@ -974,6 +974,27 @@ mod tests {
     }
 
     #[test]
+    fn help_overlay_lists_ascii_size_with_both_keyboard_layouts() {
+        let (mut app, _commands, _events) = App::for_test(AppConfig::default());
+        app.show_help = true;
+        let mut terminal = Terminal::new(TestBackend::new(100, 50)).unwrap();
+        terminal
+            .draw(|frame| crate::ui::draw(frame, &mut app))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let text = (0..50u16)
+            .map(|y| {
+                (0..100u16)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("z / Z  (я / Я)"), "{text}");
+        assert!(text.contains("размер ASCII-обложки: 1x–5x"), "{text}");
+    }
+
+    #[test]
     fn z_steps_the_ascii_size_and_wraps() {
         let (mut app, _commands, _events) = App::for_test(AppConfig::default());
         for key in ['z', 'Z', 'я', 'Я'] {

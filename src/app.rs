@@ -879,12 +879,21 @@ impl App {
 
     /// `z`: the cover's mini ASCII 1x / 2x / 3x / 4x / 5x finer.
     pub fn cycle_art_scale(&mut self) {
+        self.step_art_scale(1);
+    }
+
+    /// Steps the cover's mini ASCII size by `delta`, wrapping through 1x–5x.
+    pub fn step_art_scale(&mut self, delta: i32) {
         let steps = crate::config::ART_SCALES;
         let i = steps
             .iter()
             .position(|s| (*s - self.config.art_scale).abs() < 0.01)
-            .map_or(0, |i| (i + 1) % steps.len());
-        self.config.art_scale = steps[i];
+            .map_or(if delta > 0 { steps.len() as i32 - 1 } else { 0 }, |i| {
+                i as i32
+            });
+        let next = (i + delta).rem_euclid(steps.len() as i32) as usize;
+        self.config.art_scale = steps[next];
+        self.hitboxes.invalidate();
         self.graphics.invalidate();
         self.persist_config();
         let layered = self

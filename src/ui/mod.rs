@@ -342,7 +342,7 @@ fn draw_help_overlay(frame: &mut Frame, area: Rect, tab: SourceTab) {
         Line::from("  s / shift+s       сменить сортировку / направление"),
         Line::from("  x / X             перемешивание"),
         Line::from("  r / R             повтор (выкл / все / один)"),
-        Line::from("  z / Z             размер ASCII: 1x 2x 3x 4x 5x (ascii+mini / mini)"),
+        Line::from("  z / Z  (я / Я)    размер ASCII-обложки: 1x–5x"),
         Line::from("  l / L             вход в аккаунт (SoundCloud, Яндекс, Spotify, VK)"),
         Line::from("  tab / f           сменить вид плеера"),
         Line::from("  esc               Split / каталог YouTube Music"),

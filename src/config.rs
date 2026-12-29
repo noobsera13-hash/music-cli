@@ -20,11 +20,18 @@ use std::sync::atomic::Ordering;
 /// The `z` steps of the cover's mini ASCII: times finer than the terminal grid.
 pub const ART_SCALES: [f32; 5] = [1.0, 2.0, 3.0, 4.0, 5.0];
 
-/// The `z` step closest to `scale`.
+/// The `z` step closest to `scale`; an exact midpoint rounds up (`1.5` -> `2`).
 pub fn nearest_scale(scale: f32) -> f32 {
     ART_SCALES
         .into_iter()
-        .min_by(|a, b| (a - scale).abs().total_cmp(&(b - scale).abs()))
+        .min_by(|a, b| {
+            let order = (a - scale).abs().total_cmp(&(b - scale).abs());
+            if order == std::cmp::Ordering::Equal {
+                b.total_cmp(a)
+            } else {
+                order
+            }
+        })
         .unwrap_or(1.0)
 }
 
@@ -977,6 +984,15 @@ mod phase_two_tests {
         assert_eq!(saved.audio_device.as_deref(), Some("New"));
         assert_eq!(saved.output_mode, OutputMode::Shared);
         assert_eq!(saved.volume, 0.6);
+    }
+
+    #[test]
+    fn legacy_ascii_size_migrates_to_the_nearest_menu_step_and_ties_round_up() {
+        assert_eq!(nearest_scale(1.5), 2.0);
+        assert_eq!(nearest_scale(2.5), 3.0);
+        assert_eq!(nearest_scale(4.4), 4.0);
+        let migrated: AppConfig = serde_json::from_str(r#"{"art_scale":1.5}"#).unwrap();
+        assert_eq!(migrated.art_scale, 2.0);
     }
 
     #[test]

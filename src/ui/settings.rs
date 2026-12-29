@@ -29,6 +29,7 @@ pub enum SettingsAction {
     PlayerView,
     Visualizer,
     CoverMode,
+    ArtScale,
     GlyphMode,
     Icons,
     GlobalHotkeys,
@@ -496,6 +497,13 @@ fn rows(app: &App) -> Vec<Row> {
             format!("Обложка · {}", app.config.cover_mode.label()),
         ),
         Row::action(
+            SettingsAction::ArtScale,
+            format!(
+                "Размер ASCII-обложки · {}x [← →]",
+                app.config.art_scale
+            ),
+        ),
+        Row::action(
             SettingsAction::GlyphMode,
             format!("Палитра · {}", app.config.glyph_palette.display_name()),
         ),
@@ -620,6 +628,7 @@ pub fn activate(app: &mut App, action: SettingsAction) {
         SettingsAction::PlayerView => app.cycle_player_view(),
         SettingsAction::Visualizer => app.cycle_visualizer_mode(),
         SettingsAction::CoverMode => app.cycle_cover_mode(),
+        SettingsAction::ArtScale => app.cycle_art_scale(),
         SettingsAction::GlyphMode => app.cycle_glyph_palette(),
         SettingsAction::Icons => app.toggle_icon_set(),
         SettingsAction::GlobalHotkeys => app.toggle_global_hotkeys(),
@@ -673,6 +682,11 @@ pub fn activate(app: &mut App, action: SettingsAction) {
 }
 
 pub fn adjust_eq(app: &mut App, step: i32) {
+    if focused(app) == SettingsAction::ArtScale {
+        app.step_art_scale(step.signum());
+        app.hitboxes.invalidate();
+        return;
+    }
     let mut eq = app.config.equalizer;
     match focused(app) {
         SettingsAction::EqPreset => eq.preset = eq.preset.cycle(step),
@@ -873,6 +887,53 @@ mod tests {
             .unwrap()
             .rect
             .as_position()
+    }
+
+    #[test]
+    fn ascii_size_is_under_interface_and_syncs_with_the_z_key() {
+        let mut config = AppConfig::default();
+        config.art_scale = 2.0;
+        let (mut app, _commands, _events) = App::for_test(config);
+        app.show_settings = true;
+        let list = rows(&app);
+        let interface = list
+            .iter()
+            .position(|row| row.id == RowId::Section("Интерфейс"))
+            .unwrap();
+        let art = list
+            .iter()
+            .position(|row| row.action_id() == Some(&SettingsAction::ArtScale))
+            .unwrap();
+        assert!(art > interface);
+        assert!(list[art].text.contains("2x"), "{}", list[art].text);
+
+        app.settings.focus = SettingsAction::ArtScale;
+        key(&mut app, KeyCode::Right, KeyModifiers::NONE);
+        assert_eq!(app.config.art_scale, 3.0);
+        key(&mut app, KeyCode::Left, KeyModifiers::NONE);
+        assert_eq!(app.config.art_scale, 2.0);
+        key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!(app.config.art_scale, 3.0);
+        key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+        assert!(!app.show_settings);
+
+        key(&mut app, KeyCode::Char('z'), KeyModifiers::NONE);
+        assert_eq!(app.config.art_scale, 4.0);
+        key(&mut app, KeyCode::Char('o'), KeyModifiers::NONE);
+        assert!(app.show_settings);
+        let text = rows(&app)
+            .into_iter()
+            .find(|row| row.action_id() == Some(&SettingsAction::ArtScale))
+            .unwrap()
+            .text;
+        assert!(text.contains("4x"), "{text}");
+
+        app.settings.focus = SettingsAction::ArtScale;
+        key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!(app.config.art_scale, 5.0);
+        key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+        key(&mut app, KeyCode::Char('z'), KeyModifiers::NONE);
+        assert_eq!(app.config.art_scale, 1.0);
     }
 
     #[test]
